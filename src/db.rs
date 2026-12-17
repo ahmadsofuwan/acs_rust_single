@@ -193,11 +193,20 @@ pub async fn get_task_by_id(pool: &PgPool, task_id: i64) -> Result<Option<Task>,
 pub async fn mark_offline_devices(pool: &PgPool, inform_interval: i32) -> Result<u64, sqlx::Error> {
     let threshold_secs = ((inform_interval.max(10) as i64) * 2 + 60).max(180) as f64;
     let res = sqlx::query(
-        "UPDATE devices
-         SET status = 'OFFLINE'
-         WHERE status = 'ONLINE'
-           AND last_inform_at IS NOT NULL
-           AND last_inform_at < NOW() - MAKE_INTERVAL(secs => $1)",
+        "WITH stale AS (
+            SELECT id
+            FROM devices
+            WHERE status = 'ONLINE'
+              AND last_inform_at IS NOT NULL
+              AND last_inform_at < NOW() - MAKE_INTERVAL(secs => $1)
+            ORDER BY serial_number ASC
+            LIMIT 5000
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE devices
+        SET status = 'OFFLINE'
+        FROM stale
+        WHERE devices.id = stale.id",
     )
     .bind(threshold_secs)
     .execute(pool)

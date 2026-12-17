@@ -184,13 +184,16 @@ impl InformWriteBuffer {
         drained.sort_by(|a, b| a.serial_number.cmp(&b.serial_number));
 
         let total = drained.len();
-        for chunk in drained.chunks(500) {
-            if let Err(err) = flush_chunk(pool, chunk).await {
-                for item in chunk {
+        let mut offset = 0;
+        while offset < drained.len() {
+            let end = (offset + 500).min(drained.len());
+            if let Err(err) = flush_chunk(pool, &drained[offset..end]).await {
+                for item in &drained[offset..] {
                     self.record(item.clone());
                 }
                 return Err(err);
             }
+            offset = end;
         }
 
         Ok(total)
