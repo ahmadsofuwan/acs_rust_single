@@ -54,6 +54,13 @@
     setTimeout(() => el.remove(), 3500);
   }
 
+  const intFmt = new Intl.NumberFormat("id-ID");
+
+  function formatInt(val) {
+    const n = Number(val);
+    return Number.isFinite(n) ? intFmt.format(Math.trunc(n)) : "0";
+  }
+
   function formatRelTime(iso) {
     if (!iso) return "-";
     const d = new Date(iso);
@@ -208,18 +215,18 @@
 
     state.devices = devices || [];
     const totalDevices = stats.total_devices ?? state.devices.length;
-    $("stat-total").textContent = String(totalDevices);
-    $("stat-inform").textContent = `${stats.inform_interval ?? 300}s`;
+    $("stat-total").textContent = formatInt(totalDevices);
+    $("stat-inform").textContent = `${formatInt(stats.inform_interval ?? 300)}s`;
     $("stat-cwmp-auth").textContent = stats.cwmp_auth_enabled ? "Aktif" : "Terbuka";
-    $("stat-online").textContent = String(stats.online_devices ?? 0);
-    $("stat-offline").textContent = String(stats.offline_devices ?? 0);
-    $("stat-weak").textContent = String(stats.weak_signal_devices ?? 0);
+    $("stat-online").textContent = formatInt(stats.online_devices ?? 0);
+    $("stat-offline").textContent = formatInt(stats.offline_devices ?? 0);
+    $("stat-weak").textContent = formatInt(stats.weak_signal_devices ?? 0);
 
     const startIdx = state.devices.length ? state.pageOffset + 1 : 0;
     const endIdx = state.pageOffset + state.devices.length;
     $("devices-page-info").textContent = state.devices.length
-      ? `Menampilkan ${startIdx}–${endIdx} dari ${totalDevices} total ONT`
-      : `Menampilkan 0 dari ${totalDevices} total ONT`;
+      ? `Menampilkan ${formatInt(startIdx)}–${formatInt(endIdx)} dari ${formatInt(totalDevices)} total ONT`
+      : `Menampilkan 0 dari ${formatInt(totalDevices)} total ONT`;
     $("btn-page-prev").disabled = state.pageOffset <= 0;
     $("btn-page-next").disabled = state.devices.length < state.pageLimit;
 
@@ -295,13 +302,16 @@
       $("drawer-status").className = `badge badge-status ${dev.status === "ONLINE" ? "badge-ok" : ""}`;
       $("drawer-model").textContent = [dev.manufacturer, dev.product_class, dev.software_version].filter(Boolean).join(" • ") || "-";
 
-      const rxTxText = `${dev.rx_power ?? "-"} / ${dev.tx_power ?? "-"} dBm`;
+      const rxStr = typeof dev.rx_power === "number" ? dev.rx_power.toFixed(2) : "-";
+      const txStr = typeof dev.tx_power === "number" ? dev.tx_power.toFixed(2) : "-";
+      const rxTxText = `${rxStr} / ${txStr} dBm`;
+      const tempStr = typeof dev.temperature === "number" ? `${dev.temperature.toFixed(1)} °C` : "-";
       const kvs = [
         ["OUI", dev.oui || "-"],
         ["IP Address", dev.ip_address || "-"],
         ["Conn. Request URL", dev.connection_request_url || "-"],
         ["RX / TX Power", { html: `<div class="drawer-opt-block"><span class="mono">${escapeHtml(rxTxText)}</span>${buildOpticalMeterHtml(dev.rx_power, true)}</div>` }],
-        ["Suhu", dev.temperature !== null && dev.temperature !== undefined ? `${dev.temperature} °C` : "-"],
+        ["Suhu", tempStr],
         ["SSID 1", dev.ssid_1 || "-"],
         ["PPPoE Username", dev.pppoe_username || "-"],
         ["Last Inform", dev.last_inform_at ? new Date(dev.last_inform_at).toLocaleString("id-ID") : "-"],
@@ -430,10 +440,10 @@
   function formatCooldown(cd) {
     if (cd < 0) return "Sekali/ONT";
     if (cd === 0) return "Setiap trigger";
-    if (cd % 86400 === 0) return `${cd / 86400} hari`;
-    if (cd % 3600 === 0) return `${cd / 3600} jam`;
-    if (cd % 60 === 0) return `${cd / 60} mnt`;
-    return `${cd} dtk`;
+    if (cd % 86400 === 0) return `${formatInt(cd / 86400)} hari`;
+    if (cd % 3600 === 0) return `${formatInt(cd / 3600)} jam`;
+    if (cd % 60 === 0) return `${formatInt(cd / 60)} mnt`;
+    return `${formatInt(cd)} dtk`;
   }
 
   function summarizeFilter(f) {
@@ -478,7 +488,7 @@
           <td class="mono">${escapeHtml(formatCooldown(p.cooldown_secs))}</td>
           <td>
             <div class="mono" style="font-size:12px">${escapeHtml(actionSummary || "-")}</div>
-            <div class="preset-stat-line mono">OK: <span class="text-ok">${okCount}</span> • Fail: <span class="${failCount > 0 ? "text-danger" : ""}">${failCount}</span></div>
+            <div class="preset-stat-line mono">OK: <span class="text-ok">${formatInt(okCount)}</span> • Fail: <span class="${failCount > 0 ? "text-danger" : ""}">${formatInt(failCount)}</span></div>
           </td>
           <td>
             <button type="button" class="badge ${p.is_active ? "badge-ok" : ""}" data-toggle-preset="${p.id}" title="Klik untuk aktif/nonaktifkan">${p.is_active ? "Aktif" : "Nonaktif"}</button>
@@ -1230,7 +1240,7 @@
           return;
         }
         const items = (done.payload && done.payload.result) || [];
-        $("discover-status").textContent = `Ditemukan ${items.length} parameter.`;
+        $("discover-status").textContent = `Ditemukan ${formatInt(items.length)} parameter.`;
         renderDiscoverTable(items);
       } catch (err) {
         $("discover-status").textContent = "";
