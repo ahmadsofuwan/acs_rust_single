@@ -870,6 +870,8 @@ mod tests {
             api_key: "test".to_string(),
             cwmp_username: String::new(),
             cwmp_password: String::new(),
+            conn_req_username: String::new(),
+            conn_req_password: String::new(),
             inform_interval: 300,
             debug_cwmp: false,
             buffer_flush_interval_secs: 30,

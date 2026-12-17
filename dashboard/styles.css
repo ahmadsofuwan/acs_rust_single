@@ -1003,3 +1003,19 @@ dialog.modal::backdrop { background: rgba(5, 8, 13, 0.68); }
     grid-template-columns: 1fr;
   }
 }
+
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.pagination-actions {
+  display: flex;
+  gap: 8px;
+}

@@ -21,6 +21,8 @@
     remember: false,
     activeNav: "devices",
     devices: [],
+    pageOffset: 0,
+    pageLimit: 100,
     profiles: [],
     aiModels: [],
     aiDefaultModel: "",
@@ -188,7 +190,10 @@
   async function loadDevices() {
     const search = $("input-device-search").value.trim();
     const status = $("select-device-status").value;
-    const qs = new URLSearchParams({ limit: "200" });
+    const qs = new URLSearchParams({
+      limit: String(state.pageLimit),
+      offset: String(state.pageOffset),
+    });
     if (search) qs.set("search", search);
     if (status) qs.set("status", status);
 
@@ -198,21 +203,21 @@
     ]);
 
     state.devices = devices || [];
-    $("stat-total").textContent = String(stats.total_devices ?? state.devices.length);
+    const totalDevices = stats.total_devices ?? state.devices.length;
+    $("stat-total").textContent = String(totalDevices);
     $("stat-inform").textContent = `${stats.inform_interval ?? 300}s`;
     $("stat-cwmp-auth").textContent = stats.cwmp_auth_enabled ? "Aktif" : "Terbuka";
+    $("stat-online").textContent = String(stats.online_devices ?? 0);
+    $("stat-offline").textContent = String(stats.offline_devices ?? 0);
+    $("stat-weak").textContent = String(stats.weak_signal_devices ?? 0);
 
-    let online = 0;
-    let offline = 0;
-    let weak = 0;
-    for (const d of state.devices) {
-      if (d.status === "ONLINE") online++;
-      else offline++;
-      if (typeof d.rx_power === "number" && d.rx_power < -25) weak++;
-    }
-    $("stat-online").textContent = String(online);
-    $("stat-offline").textContent = String(offline);
-    $("stat-weak").textContent = String(weak);
+    const startIdx = state.devices.length ? state.pageOffset + 1 : 0;
+    const endIdx = state.pageOffset + state.devices.length;
+    $("devices-page-info").textContent = state.devices.length
+      ? `Menampilkan ${startIdx}–${endIdx} dari ${totalDevices} total ONT`
+      : `Menampilkan 0 dari ${totalDevices} total ONT`;
+    $("btn-page-prev").disabled = state.pageOffset <= 0;
+    $("btn-page-next").disabled = state.devices.length < state.pageLimit;
 
     renderDevicesTable();
   }
@@ -907,9 +912,23 @@
     let searchTimer = null;
     $("input-device-search").addEventListener("input", () => {
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(loadDevices, 250);
+      searchTimer = setTimeout(() => {
+        state.pageOffset = 0;
+        loadDevices();
+      }, 250);
     });
-    $("select-device-status").addEventListener("change", loadDevices);
+    $("select-device-status").addEventListener("change", () => {
+      state.pageOffset = 0;
+      loadDevices();
+    });
+    $("btn-page-prev").addEventListener("click", () => {
+      state.pageOffset = Math.max(0, state.pageOffset - state.pageLimit);
+      loadDevices();
+    });
+    $("btn-page-next").addEventListener("click", () => {
+      state.pageOffset += state.pageLimit;
+      loadDevices();
+    });
 
     $("tbody-devices").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-open-sn]");

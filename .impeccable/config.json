@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "dashboard/index.html"
+        ],
+        "createdAt": "2026-12-17T13:35:31.586Z",
+        "reason": "table-wrap is a zero-padding bordered outer wrapper whose inner th/td cells provide padding"
+      }
+    ]
+  }
+}

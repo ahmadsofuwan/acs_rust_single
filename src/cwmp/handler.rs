@@ -149,16 +149,6 @@ async fn handle_soap_message(
                 last_inform_at: Utc::now(),
             });
 
-            if is_new {
-                let buf = state.buffer.clone();
-                let db = state.db.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = buf.flush(&db).await {
-                        tracing::warn!(error = %e, "Failed immediate flush for new ONT");
-                    }
-                });
-            }
-
             let token = Uuid::new_v4().simple().to_string();
             let needs_lock = is_new || inform.has_event("0 BOOTSTRAP");
 

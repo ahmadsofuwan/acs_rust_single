@@ -70,10 +70,17 @@ impl BufferedDeviceUpdate {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct InformWriteBuffer {
     entries: DashMap<String, BufferedDeviceUpdate>,
     known_sns: DashSet<String>,
+    flush_lock: tokio::sync::Mutex<()>,
+}
+
+impl Default for InformWriteBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InformWriteBuffer {
@@ -81,6 +88,7 @@ impl InformWriteBuffer {
         Self {
             entries: DashMap::new(),
             known_sns: DashSet::new(),
+            flush_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -122,6 +130,7 @@ impl InformWriteBuffer {
     }
 
     pub async fn flush(&self, pool: &PgPool) -> Result<usize, sqlx::Error> {
+        let _guard = self.flush_lock.lock().await;
         let keys: Vec<String> = self.entries.iter().map(|r| r.key().clone()).collect();
         if keys.is_empty() {
             return Ok(0);
@@ -137,6 +146,8 @@ impl InformWriteBuffer {
         if drained.is_empty() {
             return Ok(0);
         }
+
+        drained.sort_by(|a, b| a.serial_number.cmp(&b.serial_number));
 
         let total = drained.len();
         for chunk in drained.chunks(500) {

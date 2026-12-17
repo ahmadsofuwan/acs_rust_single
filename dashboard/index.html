@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=4">
-  <script defer src="app.js?v=8"></script>
+  <link rel="stylesheet" href="styles.css?v=5">
+  <script defer src="app.js?v=9"></script>
 </head>
 <body>
   <!-- Connection / Login View -->
@@ -219,6 +219,13 @@
               </thead>
               <tbody id="tbody-devices"></tbody>
             </table>
+          </div>
+          <div id="devices-pagination" class="pagination-bar">
+            <span id="devices-page-info" class="muted-note" style="margin:0">Menampilkan 0 perangkat</span>
+            <div class="pagination-actions">
+              <button type="button" id="btn-page-prev" class="btn btn-secondary btn-sm" disabled>Sebelumnya</button>
+              <button type="button" id="btn-page-next" class="btn btn-secondary btn-sm" disabled>Berikutnya</button>
+            </div>
           </div>
         </section>
 

@@ -326,13 +326,25 @@ pub fn spawn_connection_request(state: &AppState, device: &Device) -> bool {
         .extra_params
         .get("connection_request_username")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(ToString::to_string)
+        .or_else(|| {
+            let u = state.config.conn_req_username.trim();
+            if u.is_empty() { None } else { Some(u.to_string()) }
+        })
         .unwrap_or(settings.cwmp_username);
     let password = device
         .extra_params
         .get("connection_request_password")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(ToString::to_string)
+        .or_else(|| {
+            let p = state.config.conn_req_password.trim();
+            if p.is_empty() { None } else { Some(p.to_string()) }
+        })
         .unwrap_or(settings.cwmp_password);
 
     let params = ConnectionRequestParams {

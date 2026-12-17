@@ -7,6 +7,8 @@ pub struct Config {
     pub api_key: String,
     pub cwmp_username: String,
     pub cwmp_password: String,
+    pub conn_req_username: String,
+    pub conn_req_password: String,
     pub inform_interval: i32,
     pub debug_cwmp: bool,
     pub buffer_flush_interval_secs: u64,
@@ -43,6 +45,14 @@ impl Config {
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
         let cwmp_password = env::var("CWMP_PASSWORD")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let conn_req_username = env::var("CONN_REQ_USERNAME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let conn_req_password = env::var("CONN_REQ_PASSWORD")
             .ok()
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
@@ -102,6 +112,8 @@ impl Config {
             api_key,
             cwmp_username,
             cwmp_password,
+            conn_req_username,
+            conn_req_password,
             inform_interval,
             debug_cwmp,
             buffer_flush_interval_secs,

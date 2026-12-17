@@ -6,6 +6,12 @@ pub mod devices;
 pub mod profiles;
 pub mod settings;
 
+use std::net::SocketAddr;
+
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
@@ -15,6 +21,20 @@ use crate::state::AppState;
 
 pub async fn health() -> Json<Value> {
     Json(json!({ "status": "ok" }))
+}
+
+pub async fn cwmp_fallback(
+    method: Method,
+    uri: Uri,
+    state: State<AppState>,
+    peer: ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if method == Method::POST && !uri.path().starts_with("/api/") {
+        return cwmp_endpoint(state, peer, headers, body).await;
+    }
+    StatusCode::NOT_FOUND.into_response()
 }
 
 pub fn router() -> Router<AppState> {
@@ -56,4 +76,5 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/ai/models", get(ai::list_ai_models))
         .route("/api/v1/ai/suggest-profile", post(ai::suggest_profile))
         .route("/api/v1/ai/chat", post(ai_chat::ai_chat))
+        .fallback(cwmp_fallback)
 }

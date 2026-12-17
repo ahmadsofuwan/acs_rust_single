@@ -7,7 +7,7 @@ Server **ACS TR-069 (CWMP) Single-Tenant** *production-grade* berbasis **Rust mu
 - **In-Memory Write-Buffer (`DashMap`):** Update `Inform` ditampung di RAM dan di-flush secara bulk (`UNNEST` upsert) ke PostgreSQL setiap 30 detik (serta otomatis saat shutdown; ONT baru langsung di-flush agar segera tampil).
 - **Dynamic Device Profiles:** Mapping parameter TR-069/TR-181 per vendor/model (Huawei, ZTE, Fiberhome, V-SOL, dll.) tersimpan di database dan hot-reload ke RAM tanpa compile ulang.
 - **Mesin CWMP Toleran:** Sanitasi XML kotor (BOM, karakter kontrol ilegal, bare `&`, `CDATA`), dukungan Huawei (`X_GponInterafceConfig`), ZTE, Fiberhome, dan TR-181.
-- **Connection Request Instan:** Mendukung RFC 2617 HTTP Digest & Basic Auth dengan proteksi SSRF.
+- **Connection Request Instan:** Mendukung RFC 2617 HTTP Digest & Basic Auth dengan proteksi SSRF, serta kredensial global terpisah (`CONN_REQ_USERNAME` / `CONN_REQ_PASSWORD`) jika ONT memakai auth Connection Request yang berbeda dari inbound CWMP.
 - **AI Assistant (OpenRouter):** Tool-calling AI untuk analisa ONT, discovery parameter, dan pembuatan `device_profiles` otomatis.
 - **Background Sweeper:** Otomatis menandai device `OFFLINE` jika melewati `2 * inform_interval + 60` detik dan menandai task `IN_PROGRESS` yang macet > 300 detik sebagai `FAILED`.
 
