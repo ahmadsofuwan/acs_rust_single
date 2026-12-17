@@ -518,6 +518,11 @@ pub fn parse_cwmp_message(raw: &[u8]) -> Result<CwmpEnvelope, ParseError> {
     })
 }
 
+pub fn is_sensitive_param_name(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("password") || lower.contains("presharedkey") || lower.contains("keypassphrase")
+}
+
 pub fn extract_telemetry(params: &HashMap<String, String>) -> ExtractedTelemetry {
     extract_telemetry_with_profile(params, None)
 }
@@ -582,6 +587,14 @@ pub fn extract_telemetry_with_profile(
             {
                 t.ip_address = Some(trimmed.to_string());
             }
+            if trimmed != "0.0.0.0"
+                && (key.contains("WANPPPConnection.") || key.contains("PPP.Interface."))
+                && pm.external_ip.iter().any(|p| path_matches(p, key))
+                && !t.extra_params.contains_key("pppoe_ip")
+            {
+                t.extra_params
+                    .insert("pppoe_ip".to_string(), Value::String(trimmed.to_string()));
+            }
             for (field_name, patterns) in &pm.custom_fields {
                 if patterns.iter().any(|p| path_matches(p, key)) {
                     t.extra_params
@@ -621,6 +634,14 @@ pub fn extract_telemetry_with_profile(
                 "connection_request_url".to_string(),
                 Value::String(trimmed.to_string()),
             );
+            if let Ok(parsed) = url::Url::parse(trimmed) {
+                if let Some(host) = parsed.host_str() {
+                    if !host.is_empty() {
+                        t.extra_params
+                            .insert("tr069_ip".to_string(), Value::String(host.to_string()));
+                    }
+                }
+            }
         } else if key.ends_with(".ManagementServer.ConnectionRequestUsername") {
             if t.connection_request_username.is_none() {
                 t.connection_request_username = Some(trimmed.to_string());
@@ -640,8 +661,16 @@ pub fn extract_telemetry_with_profile(
         } else if key.ends_with(".ExternalIPAddress")
             || (key.contains("IP.Interface.") && key.ends_with(".IPAddress"))
         {
-            if t.ip_address.is_none() && trimmed != "0.0.0.0" {
-                t.ip_address = Some(trimmed.to_string());
+            if trimmed != "0.0.0.0" {
+                if t.ip_address.is_none() {
+                    t.ip_address = Some(trimmed.to_string());
+                }
+                if (key.contains("WANPPPConnection.") || key.contains("PPP.Interface."))
+                    && !t.extra_params.contains_key("pppoe_ip")
+                {
+                    t.extra_params
+                        .insert("pppoe_ip".to_string(), Value::String(trimmed.to_string()));
+                }
             }
         } else if is_rx_power_path(key) {
             if t.rx_power.is_none() {
@@ -858,6 +887,10 @@ mod tests {
             assert_eq!(inf.telemetry.rx_power, Some(-21.5));
             assert_eq!(inf.telemetry.temperature, Some(43.5));
             assert_eq!(inf.telemetry.ip_address.as_deref(), Some("10.20.30.40"));
+            assert_eq!(
+                inf.telemetry.extra_params.get("tr069_ip").and_then(|v| v.as_str()),
+                Some("10.20.30.40")
+            );
         } else {
             panic!("Expected ZTE Inform");
         }
@@ -1052,5 +1085,34 @@ mod tests {
         } else {
             panic!("Expected GetParameterValuesResponse");
         }
+
+        let mut ip_params = HashMap::new();
+        ip_params.insert(
+            "InternetGatewayDevice.DeviceInfo.UpTime".to_string(),
+            "93784".to_string(),
+        );
+        ip_params.insert(
+            "InternetGatewayDevice.ManagementServer.ConnectionRequestURL".to_string(),
+            "http://10.99.107.171:58000/cr".to_string(),
+        );
+        ip_params.insert(
+            "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.ExternalIPAddress".to_string(),
+            "10.10.10.81".to_string(),
+        );
+        let ip_tel = extract_telemetry(&ip_params);
+        assert_eq!(
+            ip_tel.extra_params.get("tr069_ip").and_then(|v| v.as_str()),
+            Some("10.99.107.171")
+        );
+        assert_eq!(
+            ip_tel.extra_params.get("pppoe_ip").and_then(|v| v.as_str()),
+            Some("10.10.10.81")
+        );
+        assert_eq!(
+            ip_tel.extra_params.get("uptime").and_then(|v| v.as_str()),
+            Some("93784")
+        );
+        assert!(is_sensitive_param_name("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase"));
+        assert!(!is_sensitive_param_name("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID"));
     }
 }

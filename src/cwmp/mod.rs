@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::cwmp::parser::DataModel;
@@ -24,6 +25,15 @@ pub struct WifiTaskContext {
 }
 
 #[derive(Debug, Clone)]
+pub struct RefreshTaskContext {
+    pub remaining_groups: VecDeque<Vec<String>>,
+    pub accumulated: serde_json::Map<String, serde_json::Value>,
+    pub faults: Vec<String>,
+    pub include_sensitive: bool,
+    pub batch_index: u32,
+}
+
+#[derive(Debug, Clone)]
 pub enum ActiveRpc {
     PresetAction {
         preset_id: i64,
@@ -33,6 +43,7 @@ pub enum ActiveRpc {
     Task {
         task_id: i64,
         wifi_ctx: Option<WifiTaskContext>,
+        refresh_ctx: Option<RefreshTaskContext>,
     },
 }
 
@@ -53,6 +64,7 @@ pub struct CwmpSession {
 pub struct CwmpSessionStore {
     sessions: DashMap<String, CwmpSession>,
     nonces: DashMap<String, Instant>,
+    task_waiters: DashMap<i64, Arc<Notify>>,
 }
 
 impl CwmpSessionStore {
@@ -60,7 +72,26 @@ impl CwmpSessionStore {
         Self {
             sessions: DashMap::new(),
             nonces: DashMap::new(),
+            task_waiters: DashMap::new(),
         }
+    }
+
+    pub fn register_task_waiter(&self, task_id: i64) -> Arc<Notify> {
+        self.task_waiters
+            .entry(task_id)
+            .or_insert_with(|| Arc::new(Notify::new()))
+            .value()
+            .clone()
+    }
+
+    pub fn notify_task_done(&self, task_id: i64) {
+        if let Some((_, notify)) = self.task_waiters.remove(&task_id) {
+            notify.notify_waiters();
+        }
+    }
+
+    pub fn unregister_task_waiter(&self, task_id: i64) {
+        self.task_waiters.remove(&task_id);
     }
 
     pub fn issue_nonce(&self) -> String {
@@ -112,5 +143,25 @@ impl CwmpSessionStore {
                     .retain(|_, issued| now.duration_since(*issued) < Duration::from_secs(300));
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn task_waiter_registers_notifies_and_unregisters() {
+        let store = CwmpSessionStore::new();
+        let notify = store.register_task_waiter(42);
+        let notified = notify.notified();
+        store.notify_task_done(42);
+        notified.await;
+        assert!(!store.task_waiters.contains_key(&42));
+
+        let _ = store.register_task_waiter(99);
+        assert!(store.task_waiters.contains_key(&99));
+        store.unregister_task_waiter(99);
+        assert!(!store.task_waiters.contains_key(&99));
     }
 }

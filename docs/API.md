@@ -74,16 +74,16 @@ Mengembalikan `{ cwmp_username, cwmp_auth_enabled, cwmp_password_set, conn_req_u
 
 ## 6. Manajemen Perangkat ONT (`/api/v1/devices`)
 
-- `GET /api/v1/devices?status=ONLINE&search=ZTE&limit=200&offset=0`
-- `GET /api/v1/devices/{sn}` — Detail ONT (termasuk `extra_params.last_gpv` & `discovered_params`)
+- `GET /api/v1/devices?status=ONLINE&search=ZTE&pppoe_username=USER&limit=200&offset=0`
+- `GET /api/v1/devices/{sn}` — Detail ONT (termasuk `extra_params.last_gpv`, `pppoe_ip`, `tr069_ip`, `uptime` & `discovered_params`)
 - `DELETE /api/v1/devices/{sn}` — Hapus ONT
-- `POST /api/v1/devices/{sn}/wifi` — `{"ssid":"...","password":"...","wlan_index":1,"password_path":"..."}`
-- `POST /api/v1/devices/{sn}/params` — `{"parameters":[{"name":"...","value":"...","type":"xsd:string"}]}`
-- `POST /api/v1/devices/{sn}/reboot`
-- `POST /api/v1/devices/{sn}/refresh` — Body opsional `{"parameters":[...]}`
-- `POST /api/v1/devices/{sn}/discover` — Body opsional `{"path":"...","next_level":true}`
+- `POST /api/v1/devices/{sn}/wifi` — `{"ssid":"...","password":"...","wlan_index":1,"password_path":"...","wait_secs":12,"cancel_on_timeout":true}`
+- `POST /api/v1/devices/{sn}/params` — `{"parameters":[{"name":"...","value":"...","type":"xsd:string"}],"wait_secs":15,"cancel_on_timeout":true}`
+- `POST /api/v1/devices/{sn}/reboot` — Body opsional `{"wait_secs":10,"cancel_on_timeout":true}`
+- `POST /api/v1/devices/{sn}/refresh` — Body opsional `{"parameters":[...],"parameter_groups":[[...]],"include_sensitive":false,"wait_secs":12,"cancel_on_timeout":true}`
+- `POST /api/v1/devices/{sn}/discover` — Body opsional `{"path":"...","next_level":true,"wait_secs":12,"cancel_on_timeout":true}`
 - `GET /api/v1/devices/{sn}/tasks?limit=50`
-- `GET /api/v1/tasks/{id}`
+- `GET / DELETE /api/v1/tasks/{id}` — Cek status task atau batalkan task `PENDING`
 
 ---
 

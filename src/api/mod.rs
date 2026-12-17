@@ -73,7 +73,10 @@ fn attach_api_and_ui_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/api/v1/devices/{sn}/refresh", post(devices::refresh_device))
         .route("/api/v1/devices/{sn}/discover", post(devices::discover_device))
         .route("/api/v1/devices/{sn}/tasks", get(devices::list_device_tasks))
-        .route("/api/v1/tasks/{id}", get(devices::get_task))
+        .route(
+            "/api/v1/tasks/{id}",
+            get(devices::get_task).delete(devices::delete_task),
+        )
         .route(
             "/api/v1/profiles",
             post(profiles::create_profile).get(profiles::list_profiles),

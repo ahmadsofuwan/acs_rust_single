@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::Instant;
 
@@ -19,9 +20,10 @@ use crate::cwmp::builder::{
 };
 use crate::cwmp::conn_req::{md5_hex, parse_auth_kv};
 use crate::cwmp::parser::{
-    extract_telemetry_with_profile, parse_cwmp_message, CwmpBody, DataModel,
+    extract_telemetry_with_profile, is_sensitive_param_name, parse_cwmp_message, CwmpBody,
+    DataModel,
 };
-use crate::cwmp::{ActiveRpc, CwmpSession, WifiTaskContext};
+use crate::cwmp::{ActiveRpc, CwmpSession, RefreshTaskContext, WifiTaskContext};
 use crate::db;
 use crate::presets::PlannedPresetRpc;
 use crate::settings::AcsSettings;
@@ -202,6 +204,7 @@ async fn handle_soap_message(
                 if let Some(ActiveRpc::Task {
                     task_id,
                     wifi_ctx: Some(ctx),
+                    ..
                 }) = active_task
                 {
                     if ctx.wlan_index == 1 {
@@ -237,10 +240,12 @@ async fn handle_soap_message(
                     if let Err(e) = db::complete_task_with_result(&state.db, task_id, result).await {
                         tracing::error!(task_id, error = %e, "Failed to mark SET_WIFI task DONE");
                     }
+                    state.cwmp_sessions.notify_task_done(task_id);
                 } else if let Some(ActiveRpc::Task { task_id, .. }) = active_task {
                     if let Err(e) = db::complete_task(&state.db, task_id).await {
                         tracing::error!(task_id, error = %e, "Failed to mark task DONE");
                     }
+                    state.cwmp_sessions.notify_task_done(task_id);
                 } else if let Some(ActiveRpc::PresetAction {
                     preset_id,
                     mark_preset_done,
@@ -270,6 +275,7 @@ async fn handle_soap_message(
                     if let Err(e) = db::complete_task(&state.db, task_id).await {
                         tracing::error!(task_id, error = %e, "Failed to mark task DONE");
                     }
+                    state.cwmp_sessions.notify_task_done(task_id);
                 }
                 return dispatch_next_action(state, settings, token, envelope.cwmp_id.as_deref()).await;
             }
@@ -277,7 +283,7 @@ async fn handle_soap_message(
         }
         CwmpBody::GetParameterValuesResponse { parameters, .. } => {
             if let Some(token) = session_cookie {
-                let (sn, oui, mfg, pc, dm, active_task) =
+                let (sn, oui, mfg, pc, dm, active_task, cwmp_ns) =
                     if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
                         sess.last_activity = Instant::now();
                         (
@@ -287,9 +293,10 @@ async fn handle_soap_message(
                             sess.product_class.clone(),
                             sess.data_model,
                             sess.active_rpc.take(),
+                            sess.cwmp_ns.clone(),
                         )
                     } else {
-                        (None, None, None, None, DataModel::Tr098, None)
+                        (None, None, None, None, DataModel::Tr098, None, envelope.cwmp_ns.clone())
                     };
 
                 let profile = state.profiles.resolve(
@@ -302,12 +309,8 @@ async fn handle_soap_message(
                     extract_telemetry_with_profile(&parameters, profile.as_ref());
 
                 let mut safe_raw = serde_json::Map::new();
-                for (k, v) in parameters.iter().take(200) {
-                    let lower = k.to_ascii_lowercase();
-                    if lower.contains("password")
-                        || lower.contains("presharedkey")
-                        || lower.contains("keypassphrase")
-                    {
+                for (k, v) in parameters.iter().take(300) {
+                    if is_sensitive_param_name(k) {
                         continue;
                     }
                     safe_raw.insert(k.clone(), serde_json::Value::String(v.clone()));
@@ -350,12 +353,70 @@ async fn handle_soap_message(
                     });
                 }
 
-                if let Some(ActiveRpc::Task { task_id, .. }) = active_task {
+                if let Some(ActiveRpc::Task {
+                    task_id,
+                    refresh_ctx: Some(mut rctx),
+                    ..
+                }) = active_task
+                {
+                    for (k, v) in &parameters {
+                        if rctx.accumulated.len() >= 2000 {
+                            break;
+                        }
+                        if !rctx.include_sensitive && is_sensitive_param_name(k) {
+                            continue;
+                        }
+                        rctx.accumulated
+                            .insert(k.clone(), serde_json::Value::String(v.clone()));
+                    }
+
+                    if let Some(next_names) = rctx.remaining_groups.pop_front() {
+                        rctx.batch_index += 1;
+                        let next_id = envelope
+                            .cwmp_id
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| rctx.batch_index.to_string());
+                        let xml = build_get_parameter_values(&next_id, &cwmp_ns, &next_names);
+                        if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
+                            sess.active_rpc = Some(ActiveRpc::Task {
+                                task_id,
+                                wifi_ctx: None,
+                                refresh_ctx: Some(rctx),
+                            });
+                        }
+                        return xml_ok_response(xml, state.config.debug_cwmp);
+                    }
+
+                    if !rctx.faults.is_empty() {
+                        rctx.accumulated.insert(
+                            "_faults".to_string(),
+                            serde_json::Value::Array(
+                                rctx.faults
+                                    .into_iter()
+                                    .map(serde_json::Value::String)
+                                    .collect(),
+                            ),
+                        );
+                    }
+                    if let Err(e) = db::complete_task_with_result(
+                        &state.db,
+                        task_id,
+                        serde_json::Value::Object(rctx.accumulated),
+                    )
+                    .await
+                    {
+                        tracing::error!(task_id, error = %e, "Failed to mark REFRESH task DONE");
+                    }
+                    state.cwmp_sessions.notify_task_done(task_id);
+                } else if let Some(ActiveRpc::Task { task_id, .. }) = active_task {
                     if let Err(e) =
                         db::complete_task_with_result(&state.db, task_id, raw_val).await
                     {
                         tracing::error!(task_id, error = %e, "Failed to mark REFRESH task DONE");
                     }
+                    state.cwmp_sessions.notify_task_done(task_id);
                 }
                 return dispatch_next_action(state, settings, token, envelope.cwmp_id.as_deref()).await;
             }
@@ -401,6 +462,7 @@ async fn handle_soap_message(
                     {
                         tracing::error!(task_id, error = %e, "Failed to mark DISCOVER task DONE");
                     }
+                    state.cwmp_sessions.notify_task_done(task_id);
                 }
                 return dispatch_next_action(state, settings, token, envelope.cwmp_id.as_deref()).await;
             }
@@ -425,6 +487,7 @@ async fn handle_soap_message(
                 if let Some(ActiveRpc::Task {
                     task_id,
                     wifi_ctx: Some(mut ctx),
+                    ..
                 }) = active_task
                 {
                     if let (Some(cur_pw_path), Some(pw)) = (
@@ -459,6 +522,7 @@ async fn handle_soap_message(
                                 sess.active_rpc = Some(ActiveRpc::Task {
                                     task_id,
                                     wifi_ctx: Some(ctx),
+                                    refresh_ctx: None,
                                 });
                             }
                             tracing::info!(
@@ -473,10 +537,62 @@ async fn handle_soap_message(
                     if let Err(e) = db::fail_task(&state.db, task_id, &fault.summary()).await {
                         tracing::error!(task_id, error = %e, "Failed to mark task FAILED");
                     }
+                    state.cwmp_sessions.notify_task_done(task_id);
+                } else if let Some(ActiveRpc::Task {
+                    task_id,
+                    refresh_ctx: Some(mut rctx),
+                    ..
+                }) = active_task
+                {
+                    rctx.faults.push(fault.summary());
+                    if let Some(next_names) = rctx.remaining_groups.pop_front() {
+                        rctx.batch_index += 1;
+                        let next_id = envelope
+                            .cwmp_id
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| rctx.batch_index.to_string());
+                        let xml = build_get_parameter_values(&next_id, &cwmp_ns, &next_names);
+                        if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
+                            sess.active_rpc = Some(ActiveRpc::Task {
+                                task_id,
+                                wifi_ctx: None,
+                                refresh_ctx: Some(rctx),
+                            });
+                        }
+                        return xml_ok_response(xml, state.config.debug_cwmp);
+                    }
+                    if !rctx.accumulated.is_empty() {
+                        rctx.accumulated.insert(
+                            "_faults".to_string(),
+                            serde_json::Value::Array(
+                                rctx.faults
+                                    .into_iter()
+                                    .map(serde_json::Value::String)
+                                    .collect(),
+                            ),
+                        );
+                        if let Err(e) = db::complete_task_with_result(
+                            &state.db,
+                            task_id,
+                            serde_json::Value::Object(rctx.accumulated),
+                        )
+                        .await
+                        {
+                            tracing::error!(task_id, error = %e, "Failed to mark partial REFRESH task DONE");
+                        }
+                    } else if let Err(e) =
+                        db::fail_task(&state.db, task_id, &rctx.faults.join(" | ")).await
+                    {
+                        tracing::error!(task_id, error = %e, "Failed to mark REFRESH task FAILED");
+                    }
+                    state.cwmp_sessions.notify_task_done(task_id);
                 } else if let Some(ActiveRpc::Task { task_id, .. }) = active_task {
                     if let Err(e) = db::fail_task(&state.db, task_id, &fault.summary()).await {
                         tracing::error!(task_id, error = %e, "Failed to mark task FAILED");
                     }
+                    state.cwmp_sessions.notify_task_done(task_id);
                 } else if let Some(ActiveRpc::PresetAction {
                     preset_id,
                     preset_name,
@@ -629,22 +745,59 @@ async fn dispatch_next_action(
     match db::pop_next_pending_task(&state.db, &sn).await {
         Ok(Some(task)) => {
             let mut wifi_ctx: Option<WifiTaskContext> = None;
+            let mut refresh_ctx: Option<RefreshTaskContext> = None;
 
             let xml = match task.task_type.as_str() {
                 "REBOOT" => build_reboot(&rpc_id, &cwmp_ns, &format!("reboot-{}", task.id)),
                 "REFRESH" => {
-                    let custom_params: Option<Vec<String>> = task
+                    let include_sensitive = task
                         .payload
-                        .get("parameters")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok());
-                    let names = custom_params.filter(|v| !v.is_empty()).unwrap_or_else(|| {
-                        profile_refresh_parameters(
-                            profile.as_ref(),
-                            data_model,
-                            manufacturer.as_deref(),
-                        )
-                    });
-                    build_get_parameter_values(&rpc_id, &cwmp_ns, &names)
+                        .get("include_sensitive")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let groups: Vec<Vec<String>> = task
+                        .payload
+                        .get("parameter_groups")
+                        .and_then(|v| serde_json::from_value::<Vec<Vec<String>>>(v.clone()).ok())
+                        .map(|gs| {
+                            gs.into_iter()
+                                .filter(|g| !g.is_empty())
+                                .collect::<Vec<Vec<String>>>()
+                        })
+                        .unwrap_or_default();
+
+                    if !groups.is_empty() {
+                        let mut queue: VecDeque<Vec<String>> = groups.into_iter().collect();
+                        let first_names = queue.pop_front().unwrap_or_default();
+                        refresh_ctx = Some(RefreshTaskContext {
+                            remaining_groups: queue,
+                            accumulated: serde_json::Map::new(),
+                            faults: Vec::new(),
+                            include_sensitive,
+                            batch_index: 1,
+                        });
+                        build_get_parameter_values(&rpc_id, &cwmp_ns, &first_names)
+                    } else {
+                        let custom_params: Option<Vec<String>> = task
+                            .payload
+                            .get("parameters")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok());
+                        let names = custom_params.filter(|v| !v.is_empty()).unwrap_or_else(|| {
+                            profile_refresh_parameters(
+                                profile.as_ref(),
+                                data_model,
+                                manufacturer.as_deref(),
+                            )
+                        });
+                        refresh_ctx = Some(RefreshTaskContext {
+                            remaining_groups: VecDeque::new(),
+                            accumulated: serde_json::Map::new(),
+                            faults: Vec::new(),
+                            include_sensitive,
+                            batch_index: 1,
+                        });
+                        build_get_parameter_values(&rpc_id, &cwmp_ns, &names)
+                    }
                 }
                 "DISCOVER" => {
                     let path = task
@@ -745,6 +898,7 @@ async fn dispatch_next_action(
                 sess.active_rpc = Some(ActiveRpc::Task {
                     task_id: task.id,
                     wifi_ctx,
+                    refresh_ctx,
                 });
             }
 

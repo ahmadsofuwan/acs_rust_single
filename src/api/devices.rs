@@ -86,6 +86,7 @@ pub async fn get_stats(
 pub struct ListDevicesQuery {
     pub status: Option<String>,
     pub search: Option<String>,
+    pub pppoe_username: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -133,6 +134,10 @@ pub async fn list_devices(
         .search
         .filter(|s| !s.trim().is_empty())
         .map(|s| format!("%{}%", s.trim()));
+    let pppoe_username = query
+        .pppoe_username
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let mut devices = sqlx::query_as::<_, DeviceSummary>(
         "SELECT id, serial_number, oui, manufacturer, product_class, software_version,
@@ -143,6 +148,7 @@ pub async fn list_devices(
            AND ($2::text IS NULL OR serial_number ILIKE $2 OR ip_address ILIKE $2
                 OR pppoe_username ILIKE $2 OR manufacturer ILIKE $2
                 OR product_class ILIKE $2 OR ssid_1 ILIKE $2)
+           AND ($5::text IS NULL OR LOWER(pppoe_username) = LOWER($5) OR LOWER(pppoe_username) LIKE LOWER($5) || '@%')
          ORDER BY last_inform_at DESC NULLS LAST, id DESC
          LIMIT $3 OFFSET $4",
     )
@@ -150,6 +156,7 @@ pub async fn list_devices(
     .bind(search)
     .bind(limit)
     .bind(offset)
+    .bind(pppoe_username)
     .fetch_all(&state.db)
     .await?;
 
@@ -224,6 +231,11 @@ pub async fn get_device(
             if buf.pppoe_username.is_some() {
                 dev.pppoe_username = buf.pppoe_username;
             }
+            if let serde_json::Value::Object(ref mut dev_extra) = dev.extra_params {
+                for (k, v) in buf.extra_params {
+                    dev_extra.insert(k, v);
+                }
+            }
             dev.status = buf.status;
             dev.last_inform_at = Some(buf.last_inform_at);
             Ok(Json(sanitize_device_for_api(dev)))
@@ -275,6 +287,8 @@ pub struct SetWifiRequest {
     pub password: Option<String>,
     pub wlan_index: Option<u32>,
     pub password_path: Option<String>,
+    pub wait_secs: Option<u64>,
+    pub cancel_on_timeout: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -288,6 +302,8 @@ pub struct ParamItem {
 #[derive(Debug, Deserialize)]
 pub struct SetParamsRequest {
     pub parameters: Vec<ParamItem>,
+    pub wait_secs: Option<u64>,
+    pub cancel_on_timeout: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -298,12 +314,24 @@ pub struct TaskListQuery {
 #[derive(Debug, Deserialize, Default)]
 pub struct RefreshRequest {
     pub parameters: Option<Vec<String>>,
+    pub parameter_groups: Option<Vec<Vec<String>>>,
+    pub include_sensitive: Option<bool>,
+    pub wait_secs: Option<u64>,
+    pub cancel_on_timeout: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct RebootRequest {
+    pub wait_secs: Option<u64>,
+    pub cancel_on_timeout: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
 pub struct DiscoverRequest {
     pub path: Option<String>,
     pub next_level: Option<bool>,
+    pub wait_secs: Option<u64>,
+    pub cancel_on_timeout: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -313,6 +341,18 @@ pub struct TaskAcceptedResponse {
     pub task_type: String,
     pub status: String,
     pub connection_request_triggered: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_request_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_request_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub executed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
 }
 
 async fn resolve_or_flush_device(state: &AppState, sn: &str) -> Result<Device, AppError> {
@@ -328,11 +368,11 @@ async fn resolve_or_flush_device(state: &AppState, sn: &str) -> Result<Device, A
     Err(AppError::NotFound(format!("Device {sn} not found")))
 }
 
-pub fn spawn_connection_request(state: &AppState, device: &Device) -> bool {
-    let Some(url) = device.connection_request_url.clone() else {
-        return false;
-    };
-
+fn build_connection_request_params(
+    state: &AppState,
+    device: &Device,
+) -> Option<ConnectionRequestParams> {
+    let url = device.connection_request_url.clone()?;
     let settings = state.settings.get();
     let username = device
         .extra_params
@@ -367,12 +407,18 @@ pub fn spawn_connection_request(state: &AppState, device: &Device) -> bool {
         })
         .unwrap_or(settings.cwmp_password);
 
-    let params = ConnectionRequestParams {
+    Some(ConnectionRequestParams {
         url,
         username,
         password,
         timeout: Duration::from_secs(state.config.conn_req_timeout_secs),
         allow_loopback: state.config.allow_loopback_conn_req,
+    })
+}
+
+pub fn spawn_connection_request(state: &AppState, device: &Device) -> bool {
+    let Some(params) = build_connection_request_params(state, device) else {
+        return false;
     };
     let client = state.http_client.clone();
     let sn = device.serial_number.clone();
@@ -385,6 +431,259 @@ pub fn spawn_connection_request(state: &AppState, device: &Device) -> bool {
     });
 
     true
+}
+
+fn task_response_from_task(
+    device: &Device,
+    task: &Task,
+    cr_triggered: bool,
+    cr_status: Option<u16>,
+    cr_error: Option<String>,
+    executed: Option<bool>,
+    cancelled: Option<bool>,
+) -> TaskAcceptedResponse {
+    let result = if task.status == "DONE" {
+        task.payload.get("result").cloned()
+    } else {
+        None
+    };
+    TaskAcceptedResponse {
+        task_id: task.id,
+        serial_number: device.serial_number.clone(),
+        task_type: task.task_type.clone(),
+        status: task.status.clone(),
+        connection_request_triggered: cr_triggered,
+        connection_request_status: cr_status,
+        connection_request_error: cr_error,
+        executed,
+        cancelled,
+        error_message: task.error_message.clone(),
+        result,
+    }
+}
+
+async fn execute_or_wait_task(
+    state: &AppState,
+    device: &Device,
+    task: Task,
+    wait_secs: Option<u64>,
+    cancel_on_timeout: Option<bool>,
+) -> Result<(StatusCode, Json<TaskAcceptedResponse>), AppError> {
+    let wait = wait_secs.unwrap_or(0).min(25);
+    let cancel = cancel_on_timeout.unwrap_or(false);
+
+    if wait == 0 {
+        let triggered = spawn_connection_request(state, device);
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(task_response_from_task(
+                device,
+                &task,
+                triggered,
+                None,
+                None,
+                None,
+                None,
+            )),
+        ));
+    }
+
+    let notify = state.cwmp_sessions.register_task_waiter(task.id);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
+
+    let (cr_triggered, cr_status, mut cr_error) =
+        if let Some(mut params) = build_connection_request_params(state, device) {
+            params.timeout = Duration::from_secs(state.config.conn_req_timeout_secs.min(wait.max(2)));
+            match trigger_connection_request(&state.http_client, &params).await {
+                Ok(401) => {
+                    let settings = state.settings.get();
+                    let global_u = settings.conn_req_username.trim();
+                    let global_p = settings.conn_req_password.trim();
+                    if !global_u.is_empty() && global_u != params.username {
+                        params.username = global_u.to_string();
+                        params.password = global_p.to_string();
+                        match trigger_connection_request(&state.http_client, &params).await {
+                            Ok(s) => (true, Some(s), None),
+                            Err(e) => (true, None, Some(e.to_string())),
+                        }
+                    } else {
+                        (true, Some(401), None)
+                    }
+                }
+                Ok(s) => (true, Some(s), None),
+                Err(e) => (true, None, Some(e.to_string())),
+            }
+        } else {
+            (false, None, Some("Device has no ConnectionRequestURL".to_string()))
+        };
+
+    if cr_error.is_none() {
+        if let Some(code) = cr_status {
+            if code != 200 && code != 204 {
+                cr_error = Some(format!("Connection Request returned HTTP {code}"));
+            }
+        }
+    }
+
+    if cr_error.is_some() {
+        if let Some(current) = db::get_task_by_id(&state.db, task.id).await? {
+            if current.status == "PENDING" && cancel {
+                let deleted = db::delete_pending_task(&state.db, task.id).await?;
+                state.cwmp_sessions.unregister_task_waiter(task.id);
+                if deleted {
+                    let mut resp = task_response_from_task(
+                        device,
+                        &current,
+                        cr_triggered,
+                        cr_status,
+                        cr_error,
+                        Some(false),
+                        Some(true),
+                    );
+                    resp.status = "CANCELLED".to_string();
+                    return Ok((StatusCode::GATEWAY_TIMEOUT, Json(resp)));
+                }
+            }
+        }
+    }
+
+    loop {
+        if let Some(current) = db::get_task_by_id(&state.db, task.id).await? {
+            if current.status == "DONE" {
+                state.cwmp_sessions.unregister_task_waiter(task.id);
+                return Ok((
+                    StatusCode::OK,
+                    Json(task_response_from_task(
+                        device,
+                        &current,
+                        cr_triggered,
+                        cr_status,
+                        cr_error,
+                        Some(true),
+                        Some(false),
+                    )),
+                ));
+            }
+            if current.status == "FAILED" {
+                state.cwmp_sessions.unregister_task_waiter(task.id);
+                return Ok((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(task_response_from_task(
+                        device,
+                        &current,
+                        cr_triggered,
+                        cr_status,
+                        cr_error,
+                        Some(false),
+                        Some(false),
+                    )),
+                ));
+            }
+        }
+
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let step = Duration::from_millis(250).min(deadline - now);
+        tokio::select! {
+            _ = notify.notified() => {},
+            _ = tokio::time::sleep(step) => {},
+        }
+    }
+
+    state.cwmp_sessions.unregister_task_waiter(task.id);
+
+    if let Some(current) = db::get_task_by_id(&state.db, task.id).await? {
+        if current.status == "DONE" {
+            return Ok((
+                StatusCode::OK,
+                Json(task_response_from_task(
+                    device,
+                    &current,
+                    cr_triggered,
+                    cr_status,
+                    cr_error,
+                    Some(true),
+                    Some(false),
+                )),
+            ));
+        }
+        if current.status == "FAILED" {
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(task_response_from_task(
+                    device,
+                    &current,
+                    cr_triggered,
+                    cr_status,
+                    cr_error,
+                    Some(false),
+                    Some(false),
+                )),
+            ));
+        }
+        if current.status == "PENDING" && cancel {
+            let deleted = db::delete_pending_task(&state.db, task.id).await?;
+            if deleted {
+                let mut resp = task_response_from_task(
+                    device,
+                    &current,
+                    cr_triggered,
+                    cr_status,
+                    cr_error.or_else(|| Some("Timed out waiting for CPE response".to_string())),
+                    Some(false),
+                    Some(true),
+                );
+                resp.status = "CANCELLED".to_string();
+                return Ok((StatusCode::GATEWAY_TIMEOUT, Json(resp)));
+            }
+            if let Some(latest) = db::get_task_by_id(&state.db, task.id).await? {
+                let code = match latest.status.as_str() {
+                    "DONE" => StatusCode::OK,
+                    "FAILED" => StatusCode::UNPROCESSABLE_ENTITY,
+                    _ => StatusCode::ACCEPTED,
+                };
+                return Ok((
+                    code,
+                    Json(task_response_from_task(
+                        device,
+                        &latest,
+                        cr_triggered,
+                        cr_status,
+                        cr_error,
+                        Some(latest.status == "DONE"),
+                        Some(false),
+                    )),
+                ));
+            }
+        }
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(task_response_from_task(
+                device,
+                &current,
+                cr_triggered,
+                cr_status,
+                cr_error,
+                Some(false),
+                Some(false),
+            )),
+        ));
+    }
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(task_response_from_task(
+            device,
+            &task,
+            cr_triggered,
+            cr_status,
+            cr_error,
+            Some(false),
+            Some(false),
+        )),
+    ))
 }
 
 pub async fn set_wifi(
@@ -423,40 +722,20 @@ pub async fn set_wifi(
 
     let task = db::insert_pending_task(&state.db, device.id, "SET_WIFI", payload).await?;
     state.buffer.mark_pending_task(&device.serial_number);
-    let triggered = spawn_connection_request(&state, &device);
-
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(TaskAcceptedResponse {
-            task_id: task.id,
-            serial_number: device.serial_number,
-            task_type: task.task_type,
-            status: task.status,
-            connection_request_triggered: triggered,
-        }),
-    ))
+    execute_or_wait_task(&state, &device, task, req.wait_secs, req.cancel_on_timeout).await
 }
 
 pub async fn reboot_device(
     _auth: ApiAuth,
     State(state): State<AppState>,
     Path(sn): Path<String>,
+    body: Option<Json<RebootRequest>>,
 ) -> Result<(StatusCode, Json<TaskAcceptedResponse>), AppError> {
+    let req = body.map(|b| b.0).unwrap_or_default();
     let device = resolve_or_flush_device(&state, &sn).await?;
     let task = db::insert_pending_task(&state.db, device.id, "REBOOT", json!({})).await?;
     state.buffer.mark_pending_task(&device.serial_number);
-    let triggered = spawn_connection_request(&state, &device);
-
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(TaskAcceptedResponse {
-            task_id: task.id,
-            serial_number: device.serial_number,
-            task_type: task.task_type,
-            status: task.status,
-            connection_request_triggered: triggered,
-        }),
-    ))
+    execute_or_wait_task(&state, &device, task, req.wait_secs, req.cancel_on_timeout).await
 }
 
 pub async fn refresh_device(
@@ -467,21 +746,14 @@ pub async fn refresh_device(
 ) -> Result<(StatusCode, Json<TaskAcceptedResponse>), AppError> {
     let req = body.map(|b| b.0).unwrap_or_default();
     let device = resolve_or_flush_device(&state, &sn).await?;
-    let payload = json!({ "parameters": req.parameters });
+    let payload = json!({
+        "parameters": req.parameters,
+        "parameter_groups": req.parameter_groups,
+        "include_sensitive": req.include_sensitive.unwrap_or(false),
+    });
     let task = db::insert_pending_task(&state.db, device.id, "REFRESH", payload).await?;
     state.buffer.mark_pending_task(&device.serial_number);
-    let triggered = spawn_connection_request(&state, &device);
-
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(TaskAcceptedResponse {
-            task_id: task.id,
-            serial_number: device.serial_number,
-            task_type: task.task_type,
-            status: task.status,
-            connection_request_triggered: triggered,
-        }),
-    ))
+    execute_or_wait_task(&state, &device, task, req.wait_secs, req.cancel_on_timeout).await
 }
 
 pub async fn set_params(
@@ -500,18 +772,7 @@ pub async fn set_params(
     let payload = json!({ "parameters": req.parameters });
     let task = db::insert_pending_task(&state.db, device.id, "SET_PARAMS", payload).await?;
     state.buffer.mark_pending_task(&device.serial_number);
-    let triggered = spawn_connection_request(&state, &device);
-
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(TaskAcceptedResponse {
-            task_id: task.id,
-            serial_number: device.serial_number,
-            task_type: task.task_type,
-            status: task.status,
-            connection_request_triggered: triggered,
-        }),
-    ))
+    execute_or_wait_task(&state, &device, task, req.wait_secs, req.cancel_on_timeout).await
 }
 
 pub async fn list_device_tasks(
@@ -536,6 +797,30 @@ pub async fn get_task(
     Ok(Json(task))
 }
 
+pub async fn delete_task(
+    _auth: ApiAuth,
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, AppError> {
+    let task = db::get_task_by_id(&state.db, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Task {id} not found")))?;
+    if task.status != "PENDING" {
+        return Err(AppError::Conflict(format!(
+            "Task {id} is already {} and cannot be cancelled",
+            task.status
+        )));
+    }
+    let deleted = db::delete_pending_task(&state.db, id).await?;
+    if !deleted {
+        return Err(AppError::Conflict(format!(
+            "Task {id} is no longer PENDING"
+        )));
+    }
+    state.cwmp_sessions.unregister_task_waiter(id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn discover_device(
     _auth: ApiAuth,
     State(state): State<AppState>,
@@ -550,18 +835,7 @@ pub async fn discover_device(
     });
     let task = db::insert_pending_task(&state.db, device.id, "DISCOVER", payload).await?;
     state.buffer.mark_pending_task(&device.serial_number);
-    let triggered = spawn_connection_request(&state, &device);
-
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(TaskAcceptedResponse {
-            task_id: task.id,
-            serial_number: device.serial_number,
-            task_type: task.task_type,
-            status: task.status,
-            connection_request_triggered: triggered,
-        }),
-    ))
+    execute_or_wait_task(&state, &device, task, req.wait_secs, req.cancel_on_timeout).await
 }
 
 #[cfg(test)]

@@ -93,6 +93,14 @@ pub async fn insert_pending_task(
     .await
 }
 
+pub async fn delete_pending_task(pool: &PgPool, task_id: i64) -> Result<bool, sqlx::Error> {
+    let res = sqlx::query("DELETE FROM tasks WHERE id = $1 AND status = 'PENDING'")
+        .bind(task_id)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 pub async fn pop_next_pending_task(
     pool: &PgPool,
     serial_number: &str,
