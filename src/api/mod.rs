@@ -6,6 +6,7 @@ pub mod devices;
 pub mod presets;
 pub mod profiles;
 pub mod settings;
+pub mod static_ui;
 
 use std::net::SocketAddr;
 
@@ -38,11 +39,21 @@ pub async fn cwmp_fallback(
     StatusCode::NOT_FOUND.into_response()
 }
 
-pub fn router() -> Router<AppState> {
+pub fn cwmp_only_router() -> Router<AppState> {
     Router::new()
         .route("/", post(cwmp_endpoint))
         .route("/cwmp", post(cwmp_endpoint))
         .route("/cwmp/", post(cwmp_endpoint))
+        .route("/health", get(health))
+        .fallback(cwmp_fallback)
+}
+
+fn attach_api_and_ui_routes(router: Router<AppState>) -> Router<AppState> {
+    router
+        .route("/index.html", get(static_ui::serve_index))
+        .route("/app.js", get(static_ui::serve_app_js))
+        .route("/styles.css", get(static_ui::serve_styles_css))
+        .route("/favicon.ico", get(static_ui::serve_favicon))
         .route("/health", get(health))
         .route("/api/v1/stats", get(devices::get_stats))
         .route(
@@ -92,5 +103,20 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/ai/models", get(ai::list_ai_models))
         .route("/api/v1/ai/suggest-profile", post(ai::suggest_profile))
         .route("/api/v1/ai/chat", post(ai_chat::ai_chat))
-        .fallback(cwmp_fallback)
+}
+
+pub fn ui_api_router() -> Router<AppState> {
+    let base = Router::new()
+        .route("/", get(static_ui::serve_index))
+        .route("/cwmp", post(cwmp_endpoint))
+        .route("/cwmp/", post(cwmp_endpoint));
+    attach_api_and_ui_routes(base)
+}
+
+pub fn router() -> Router<AppState> {
+    let base = Router::new()
+        .route("/", get(static_ui::serve_index).post(cwmp_endpoint))
+        .route("/cwmp", post(cwmp_endpoint))
+        .route("/cwmp/", post(cwmp_endpoint));
+    attach_api_and_ui_routes(base).fallback(cwmp_fallback)
 }

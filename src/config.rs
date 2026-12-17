@@ -4,6 +4,8 @@ use std::env;
 pub struct Config {
     pub database_url: String,
     pub bind_addr: String,
+    pub ui_bind_addr: Option<String>,
+    pub dashboard_dir: String,
     pub api_key: String,
     pub cwmp_username: String,
     pub cwmp_password: String,
@@ -29,6 +31,15 @@ impl Config {
         let database_url = env::var("DATABASE_URL")
             .map_err(|_| "DATABASE_URL environment variable is required".to_string())?;
         let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:7547".to_string());
+        let ui_bind_addr = env::var("UI_BIND_ADDR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let dashboard_dir = env::var("DASHBOARD_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "dashboard".to_string());
         let api_key = env::var("API_KEY")
             .ok()
             .map(|s| s.trim().to_string())
@@ -109,6 +120,8 @@ impl Config {
         Ok(Self {
             database_url,
             bind_addr,
+            ui_bind_addr,
+            dashboard_dir,
             api_key,
             cwmp_username,
             cwmp_password,

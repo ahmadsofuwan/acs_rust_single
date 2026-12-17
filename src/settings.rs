@@ -141,6 +141,8 @@ mod tests {
         Config {
             database_url: String::new(),
             bind_addr: "127.0.0.1:0".to_string(),
+            ui_bind_addr: None,
+            dashboard_dir: "dashboard".to_string(),
             api_key: "test".to_string(),
             cwmp_username: user.to_string(),
             cwmp_password: pass.to_string(),
