@@ -743,6 +743,7 @@ async fn run_tool_inner(
                 json!({ "path": path, "next_level": next_level }),
             )
             .await?;
+            state.buffer.mark_pending_task(&dev.serial_number);
             let triggered = spawn_connection_request(state, &dev);
             let polled = quick_poll_task(state, task.id).await;
             Ok((
@@ -761,6 +762,7 @@ async fn run_tool_inner(
                 json!({ "parameters": params }),
             )
             .await?;
+            state.buffer.mark_pending_task(&dev.serial_number);
             let triggered = spawn_connection_request(state, &dev);
             let polled = quick_poll_task(state, task.id).await;
             Ok((
@@ -783,6 +785,7 @@ async fn run_tool_inner(
                 json!({ "parameters": parameters }),
             )
             .await?;
+            state.buffer.mark_pending_task(&dev.serial_number);
             let triggered = spawn_connection_request(state, &dev);
             Ok((
                 format!("Task SET_PARAMS #{} dijadwalkan untuk {}", task.id, dev.serial_number),

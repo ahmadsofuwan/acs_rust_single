@@ -621,6 +621,11 @@ async fn dispatch_next_action(
         }
     }
 
+    let Some(pending_gen) = state.buffer.pending_task_gen(&sn) else {
+        state.cwmp_sessions.remove(token);
+        return StatusCode::NO_CONTENT.into_response();
+    };
+
     match db::pop_next_pending_task(&state.db, &sn).await {
         Ok(Some(task)) => {
             let mut wifi_ctx: Option<WifiTaskContext> = None;
@@ -746,6 +751,7 @@ async fn dispatch_next_action(
             xml_ok_response(xml, state.config.debug_cwmp)
         }
         Ok(None) => {
+            state.buffer.clear_pending_task_if_gen(&sn, pending_gen);
             state.cwmp_sessions.remove(token);
             StatusCode::NO_CONTENT.into_response()
         }

@@ -422,6 +422,7 @@ pub async fn set_wifi(
     });
 
     let task = db::insert_pending_task(&state.db, device.id, "SET_WIFI", payload).await?;
+    state.buffer.mark_pending_task(&device.serial_number);
     let triggered = spawn_connection_request(&state, &device);
 
     Ok((
@@ -443,6 +444,7 @@ pub async fn reboot_device(
 ) -> Result<(StatusCode, Json<TaskAcceptedResponse>), AppError> {
     let device = resolve_or_flush_device(&state, &sn).await?;
     let task = db::insert_pending_task(&state.db, device.id, "REBOOT", json!({})).await?;
+    state.buffer.mark_pending_task(&device.serial_number);
     let triggered = spawn_connection_request(&state, &device);
 
     Ok((
@@ -467,6 +469,7 @@ pub async fn refresh_device(
     let device = resolve_or_flush_device(&state, &sn).await?;
     let payload = json!({ "parameters": req.parameters });
     let task = db::insert_pending_task(&state.db, device.id, "REFRESH", payload).await?;
+    state.buffer.mark_pending_task(&device.serial_number);
     let triggered = spawn_connection_request(&state, &device);
 
     Ok((
@@ -496,6 +499,7 @@ pub async fn set_params(
     let device = resolve_or_flush_device(&state, &sn).await?;
     let payload = json!({ "parameters": req.parameters });
     let task = db::insert_pending_task(&state.db, device.id, "SET_PARAMS", payload).await?;
+    state.buffer.mark_pending_task(&device.serial_number);
     let triggered = spawn_connection_request(&state, &device);
 
     Ok((
@@ -545,6 +549,7 @@ pub async fn discover_device(
         "next_level": req.next_level.unwrap_or(true),
     });
     let task = db::insert_pending_task(&state.db, device.id, "DISCOVER", payload).await?;
+    state.buffer.mark_pending_task(&device.serial_number);
     let triggered = spawn_connection_request(&state, &device);
 
     Ok((

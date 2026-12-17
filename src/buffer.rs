@@ -74,6 +74,7 @@ impl BufferedDeviceUpdate {
 pub struct InformWriteBuffer {
     entries: DashMap<String, BufferedDeviceUpdate>,
     known_sns: DashSet<String>,
+    pending_tasks: DashMap<String, u64>,
     flush_lock: tokio::sync::Mutex<()>,
 }
 
@@ -88,6 +89,7 @@ impl InformWriteBuffer {
         Self {
             entries: DashMap::new(),
             known_sns: DashSet::new(),
+            pending_tasks: DashMap::new(),
             flush_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -104,12 +106,44 @@ impl InformWriteBuffer {
         Ok(count)
     }
 
+    pub async fn sync_pending_task_sns(&self, pool: &PgPool) -> Result<usize, sqlx::Error> {
+        let sns = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT d.serial_number
+             FROM tasks t
+             JOIN devices d ON d.id = t.device_id
+             WHERE t.status = 'PENDING'",
+        )
+        .fetch_all(pool)
+        .await?;
+        let count = sns.len();
+        for sn in sns {
+            self.mark_pending_task(&sn);
+        }
+        Ok(count)
+    }
+
+    pub fn mark_pending_task(&self, sn: &str) {
+        self.pending_tasks
+            .entry(sn.to_string())
+            .and_modify(|g| *g = g.wrapping_add(1))
+            .or_insert(1);
+    }
+
+    pub fn pending_task_gen(&self, sn: &str) -> Option<u64> {
+        self.pending_tasks.get(sn).map(|r| *r)
+    }
+
+    pub fn clear_pending_task_if_gen(&self, sn: &str, expected_gen: u64) {
+        self.pending_tasks.remove_if(sn, |_, g| *g == expected_gen);
+    }
+
     /// Returns `true` if this serial number was not yet known (newly admitted).
     pub fn mark_known(&self, sn: &str) -> bool {
         self.known_sns.insert(sn.to_string())
     }
 
     pub fn forget_sn(&self, sn: &str) -> bool {
+        self.pending_tasks.remove(sn);
         self.known_sns.remove(sn).is_some()
     }
 
@@ -309,5 +343,24 @@ mod tests {
         assert!(buf.forget_sn("SN100"));
         assert!(!buf.forget_sn("SN100"));
         assert!(buf.mark_known("SN100"));
+    }
+
+    #[test]
+    fn pending_task_generation_prevents_clear_race() {
+        let buf = InformWriteBuffer::new();
+        assert_eq!(buf.pending_task_gen("SN1"), None);
+
+        buf.mark_pending_task("SN1");
+        let gen1 = buf.pending_task_gen("SN1");
+        assert_eq!(gen1, Some(1));
+
+        buf.mark_pending_task("SN1");
+        assert_eq!(buf.pending_task_gen("SN1"), Some(2));
+
+        buf.clear_pending_task_if_gen("SN1", 1);
+        assert_eq!(buf.pending_task_gen("SN1"), Some(2));
+
+        buf.clear_pending_task_if_gen("SN1", 2);
+        assert_eq!(buf.pending_task_gen("SN1"), None);
     }
 }

@@ -69,6 +69,15 @@ async fn main() {
         .expect("Failed to preload known serial numbers");
     tracing::info!(known_devices = known_count, "Loaded known devices into RAM");
 
+    let pending_sn_count = buffer
+        .sync_pending_task_sns(&pool)
+        .await
+        .expect("Failed to preload pending task serial numbers");
+    tracing::info!(
+        pending_task_devices = pending_sn_count,
+        "Loaded pending task index into RAM"
+    );
+
     let _flush_handle = buffer
         .clone()
         .spawn_flush_task(pool.clone(), cfg.buffer_flush_interval_secs);
@@ -78,6 +87,7 @@ async fn main() {
 
     let sweeper_pool = pool.clone();
     let sweeper_settings = settings.clone();
+    let sweeper_buffer = buffer.clone();
     let _sweeper_handle = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
         ticker.tick().await;
@@ -93,6 +103,9 @@ async fn main() {
                 Ok(n) if n > 0 => tracing::info!(count = n, "Timed out stale IN_PROGRESS tasks"),
                 Err(e) => tracing::error!(error = %e, "Failed to timeout stale tasks"),
                 _ => {}
+            }
+            if let Err(e) = sweeper_buffer.sync_pending_task_sns(&sweeper_pool).await {
+                tracing::error!(error = %e, "Failed to sync pending task index");
             }
         }
     });
