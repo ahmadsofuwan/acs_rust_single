@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "world": "Signal Timetable",
+  "mode": "operate",
+  "colorScheme": "dark",
+  "fonts": {
+    "sans": "Figtree",
+    "mono": "JetBrains Mono"
+  },
+  "tokens": {
+    "bgCanvas": "#0B0E14",
+    "bgRail": "#101521",
+    "bgSurface": "#131926",
+    "bgSurface2": "#182133",
+    "bgInset": "#0C1018",
+    "border": "#202B3F",
+    "borderStrong": "#30415E",
+    "inkPrimary": "#F1F5F9",
+    "inkSecondary": "#A3B3C9",
+    "inkMuted": "#7F93AD",
+    "accent": "#38BDF8",
+    "accentSolid": "#0369A1",
+    "okInk": "#4ADE80",
+    "warnInk": "#FBBF24",
+    "dangerInk": "#FB7185"
+  }
+}

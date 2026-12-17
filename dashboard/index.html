@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ACS Rust — TR-069 NOC Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=4">
+  <script defer src="app.js?v=8"></script>
+</head>
+<body>
+  <!-- Connection / Login View -->
+  <main id="view-connect" class="connect-shell">
+    <section class="connect-card" aria-labelledby="connect-title">
+      <div class="brand-row">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 12.55a11 11 0 0 1 14.08 0"/>
+            <path d="M1.42 9a16 16 0 0 1 21.16 0"/>
+            <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
+            <circle cx="12" cy="20" r="1"/>
+          </svg>
+        </span>
+        <div>
+          <h1 id="connect-title" class="brand-title">ACS Rust Console</h1>
+          <p class="brand-sub">TR-069 Single-Tenant NOC &bull; On-Demand</p>
+        </div>
+      </div>
+
+      <form id="connect-form" class="stack-md" novalidate>
+        <div class="field">
+          <label for="input-server-url">URL Server ACS</label>
+          <input id="input-server-url" type="url" required placeholder="http://127.0.0.1:7547" value="http://127.0.0.1:7547" autocomplete="url">
+        </div>
+
+        <div class="field">
+          <label id="label-api-key" for="input-api-key">API Key</label>
+          <div class="input-with-btn">
+            <input id="input-api-key" type="password" required placeholder="Masukkan API_KEY" autocomplete="off">
+            <button type="button" id="btn-toggle-key" class="icon-btn" aria-label="Tampilkan atau sembunyikan key">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="input-remember" type="checkbox">
+          <span>Simpan sesi di browser ini</span>
+        </label>
+
+        <div id="connect-error" class="alert-error" role="alert" hidden></div>
+
+        <button type="submit" id="btn-connect" class="btn btn-primary btn-full">
+          <span>Hubungkan ke ACS</span>
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Authenticated App Shell -->
+  <div id="view-app" class="app-shell" hidden>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="Navigasi Utama">
+      <div class="sidebar-head">
+        <div class="brand-row">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12.55a11 11 0 0 1 14.08 0"/>
+              <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
+              <circle cx="12" cy="20" r="1"/>
+            </svg>
+          </span>
+          <span class="sidebar-title">ACS Rust</span>
+        </div>
+        <button type="button" id="btn-close-sidebar" class="icon-btn mobile-only" aria-label="Tutup menu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="conn-status-box">
+        <div class="conn-status-line">
+          <span class="status-dot is-online" aria-hidden="true"></span>
+          <span id="sidebar-mode-badge" class="mode-badge">Single-Tenant</span>
+        </div>
+        <div id="sidebar-server-url" class="conn-url mono">http://127.0.0.1:7547</div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button type="button" class="nav-item" data-nav="devices" id="nav-devices">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="6" width="20" height="12" rx="2"/>
+            <path d="M6 12h.01"/><path d="M10 12h.01"/><path d="M14 12h4"/>
+          </svg>
+          <span>Perangkat ONT</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="profiles" id="nav-profiles">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+          </svg>
+          <span>Device Profiles</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="ai-chat" id="nav-ai-chat">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span>AI Assistant</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="settings" id="nav-settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span>Pengaturan ACS</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <button type="button" id="btn-logout" class="btn btn-ghost btn-full">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+            <polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>
+          </svg>
+          <span>Ganti Koneksi</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="btn-open-sidebar" class="icon-btn mobile-only" aria-label="Buka menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>
+            </svg>
+          </button>
+          <h2 id="topbar-title" class="topbar-title">Perangkat ONT</h2>
+        </div>
+
+        <div class="topbar-actions">
+          <label class="auto-refresh-toggle" title="Auto-refresh setiap 30 detik">
+            <input type="checkbox" id="chk-auto-refresh">
+            <span>Auto 30 dtk</span>
+          </label>
+          <button type="button" id="btn-refresh-view" class="btn btn-secondary btn-sm">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
+              <path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>
+              <path d="M8 16H3v5"/>
+            </svg>
+            <span>Muat Ulang</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- Devices View -->
+        <section id="section-devices" class="view-section" hidden>
+          <div class="telemetry-strip" aria-label="Ringkasan Status ONT">
+            <div class="strip-cell">
+              <span class="strip-label">Total ONT</span>
+              <span id="stat-total" class="strip-value mono">0</span>
+            </div>
+            <div class="strip-cell">
+              <span class="strip-label">Online</span>
+              <span id="stat-online" class="strip-value mono text-ok">0</span>
+            </div>
+            <div class="strip-cell">
+              <span class="strip-label">Offline</span>
+              <span id="stat-offline" class="strip-value mono text-muted">0</span>
+            </div>
+            <div class="strip-cell">
+              <span class="strip-label">Sinyal Lemah (&lt; -25 dBm)</span>
+              <span id="stat-weak" class="strip-value mono text-warn">0</span>
+            </div>
+            <div id="strip-meta-cell" class="strip-cell strip-meta">
+              <span class="meta-pill">Inform: <strong id="stat-inform" class="mono">-</strong></span>
+              <span class="meta-pill">CWMP Auth: <strong id="stat-cwmp-auth" class="mono">-</strong></span>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="search-box">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+              </svg>
+              <input id="input-device-search" type="search" placeholder="Cari Serial Number, IP, atau PPPoE...">
+            </div>
+            <div class="toolbar-filters">
+              <select id="select-device-status" aria-label="Filter status">
+                <option value="">Semua Status</option>
+                <option value="ONLINE">ONLINE</option>
+                <option value="OFFLINE">OFFLINE</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Serial Number / Model</th>
+                  <th>Status</th>
+                  <th class="num">RX / TX (dBm)</th>
+                  <th class="num">Suhu</th>
+                  <th>SSID</th>
+                  <th>PPPoE</th>
+                  <th>IP Address</th>
+                  <th>Last Inform</th>
+                  <th class="act">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-devices"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Settings View -->
+        <section id="section-settings" class="view-section" hidden>
+          <div class="settings-grid">
+            <div class="settings-panel">
+              <h3 class="settings-panel-title">Endpoint CWMP (TR-069) untuk ONT</h3>
+              <p class="muted-note">Arahkan ACS URL di modem/ONT ke salah satu endpoint berikut (gaya GenieACS, tanpa path tenant):</p>
+              <div class="stack-sm">
+                <div class="cwmp-url-row">
+                  <span class="strip-label">Root CWMP (Port 7547)</span>
+                  <div class="input-with-btn">
+                    <input id="cwmp-url-root" type="text" class="mono" readonly>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-cwmp-root">Salin</button>
+                  </div>
+                </div>
+                <div class="cwmp-url-row">
+                  <span class="strip-label">Alternatif Path /cwmp</span>
+                  <div class="input-with-btn">
+                    <input id="cwmp-url-path" type="text" class="mono" readonly>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-cwmp-path">Salin</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <form id="form-settings" class="settings-panel stack-md">
+              <h3 class="settings-panel-title">Konfigurasi Global ACS</h3>
+              <div class="field">
+                <label for="setting-inform-interval">Periodic Inform Interval (detik, min 10)</label>
+                <input id="setting-inform-interval" type="number" min="10" value="300" required>
+              </div>
+              <label class="checkbox-row">
+                <input id="setting-auth-enabled" type="checkbox">
+                <span>Aktifkan Autentikasi CWMP (HTTP Basic / Digest dari ONT)</span>
+              </label>
+              <div id="setting-auth-fields" class="grid-2" hidden>
+                <div class="field">
+                  <label for="setting-cwmp-user">CWMP Username</label>
+                  <input id="setting-cwmp-user" type="text" placeholder="Mis. acs">
+                </div>
+                <div class="field">
+                  <label for="setting-cwmp-pass">CWMP Password</label>
+                  <input id="setting-cwmp-pass" type="password" placeholder="Kosongkan jika tidak diubah">
+                </div>
+              </div>
+              <div class="row-between">
+                <span id="setting-updated-at" class="muted-note" style="margin:0"></span>
+                <button type="submit" class="btn btn-primary btn-sm">Simpan Pengaturan</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- SUPERADMIN: Device Profiles View -->
+        <section id="section-profiles" class="view-section" hidden>
+          <div class="toolbar">
+            <p class="toolbar-note">Mapping parameter TR-069 dinamis per vendor/model ONT tanpa compile ulang.</p>
+            <button type="button" id="btn-new-profile" class="btn btn-primary btn-sm">+ Tambah Profil</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="num">Prioritas</th>
+                  <th>Nama Profil</th>
+                  <th>Match (OUI / Vendor / Model)</th>
+                  <th>Data Model</th>
+                  <th>Status</th>
+                  <th class="act">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-profiles"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- SUPERADMIN: AI Assistant Chat Workspace -->
+        <section id="section-ai-chat" class="view-section chat-shell" hidden>
+          <div class="chat-toolbar">
+            <div class="chat-toolbar-row">
+              <input id="chat-model-search" type="search" placeholder="Cari model OpenRouter..." style="max-width:220px;">
+              <label class="checkbox-row">
+                <input id="chat-tools-only" type="checkbox" checked>
+                <span>Support Tools</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="chat-free-only" type="checkbox">
+                <span>:free</span>
+              </label>
+              <select id="chat-model-select" class="mono" style="flex:1;min-width:220px;"></select>
+              <button type="button" id="btn-chat-refresh-models" class="btn btn-secondary btn-sm">Refresh Model</button>
+              <button type="button" id="btn-chat-clear" class="btn btn-secondary btn-sm">Sesi Baru</button>
+            </div>
+            <div id="chat-key-override-wrap" class="chat-toolbar-row" hidden>
+              <input id="chat-key-override" type="password" placeholder="OpenRouter API Key (sk-or-v1-...) — belum diset di .env server" style="max-width:420px;">
+              <span id="chat-model-note" class="muted-note" style="margin:0;"></span>
+            </div>
+          </div>
+
+          <div id="chat-messages" class="chat-messages">
+            <div class="chat-welcome">
+              <p class="chat-welcome-title">AI Assistant (OpenRouter + Live ACS Tools)</p>
+              <p class="muted-note">AI dapat membaca data ONT, telemetri, discovery tree, task error, serta membuat/mengubah <code>device_profiles</code> secara langsung.</p>
+              <div class="starter-grid">
+                <button type="button" class="starter-btn" data-prompt="Cek status sistem ACS saat ini dan daftar ONT yang terdaftar.">Cek status sistem &amp; daftar ONT</button>
+                <button type="button" class="starter-btn" data-prompt="Ada modem baru masuk, tolong cek daftar ONT terbaru, jalankan discovery jika perlu, dan buatkan device profile-nya.">Analisis modem baru &amp; buat profil</button>
+                <button type="button" class="starter-btn" data-prompt="Cek apakah ada task yang FAILED atau ONT dengan sinyal RX lemah (&lt; -25 dBm).">Cek task gagal &amp; sinyal lemah</button>
+                <button type="button" class="starter-btn" data-prompt="Buatkan device profile untuk ONT V-SOL V2802D (TR-098) dan tampilkan ringkasannya.">Buat profil V-SOL V2802D</button>
+              </div>
+            </div>
+          </div>
+
+          <form id="form-chat" class="chat-composer">
+            <textarea id="chat-input" rows="2" placeholder="Tanyakan atau minta AI cek ONT, discovery, atau buat profil modem baru... (Enter kirim, Shift+Enter baris baru)"></textarea>
+            <button type="submit" id="btn-chat-send" class="btn btn-primary">Kirim</button>
+          </form>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- ONT Slide-Over Inspector Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="device-drawer" class="drawer" aria-labelledby="drawer-sn" hidden>
+    <div class="drawer-head">
+      <div>
+        <div class="drawer-title-row">
+          <h3 id="drawer-sn" class="mono">-</h3>
+          <span id="drawer-status" class="badge">-</span>
+        </div>
+        <p id="drawer-model" class="drawer-sub">-</p>
+      </div>
+      <button type="button" id="btn-close-drawer" class="icon-btn" aria-label="Tutup panel">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-quickbar">
+      <button type="button" id="btn-dev-refresh" class="btn btn-secondary btn-sm">Refresh</button>
+      <button type="button" id="btn-dev-reboot" class="btn btn-secondary btn-sm">Reboot</button>
+      <button type="button" id="btn-dev-delete" class="btn btn-danger-outline btn-sm">Hapus ONT</button>
+      <button type="button" id="btn-dev-ai-analyze" class="btn btn-primary btn-sm">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+        <span>Analisa AI</span>
+      </button>
+    </div>
+
+    <div class="drawer-tabs" role="tablist">
+      <button type="button" class="tab-btn is-active" data-tab="summary">Ringkasan</button>
+      <button type="button" class="tab-btn" data-tab="wifi">Wi-Fi</button>
+      <button type="button" class="tab-btn" data-tab="params">Parameter</button>
+      <button type="button" class="tab-btn" data-tab="discover">Discovery</button>
+      <button type="button" class="tab-btn" data-tab="tasks">Task</button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- Tab: Summary -->
+      <div class="tab-pane is-active" data-pane="summary">
+        <dl id="drawer-summary-grid" class="kv-grid"></dl>
+        <h4 class="subhead">Extra Params / Last GPV</h4>
+        <pre id="drawer-extra-json" class="code-box mono">{}</pre>
+      </div>
+
+      <!-- Tab: Wi-Fi -->
+      <div class="tab-pane" data-pane="wifi" hidden>
+        <form id="form-wifi" class="stack-md">
+          <div class="field">
+            <label for="wifi-ssid">SSID Baru (1–32 karakter)</label>
+            <input id="wifi-ssid" type="text" maxlength="32" placeholder="Contoh: RumahKita-5G">
+          </div>
+          <div class="field">
+            <label for="wifi-password">Password Wi-Fi (8–63 karakter)</label>
+            <input id="wifi-password" type="text" minlength="8" maxlength="63" placeholder="Kosongkan jika tidak diubah">
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="wifi-index">WLAN Index</label>
+              <input id="wifi-index" type="number" min="1" max="8" value="1">
+            </div>
+            <div class="field">
+              <label for="wifi-pw-path">Override Password Path (opsional)</label>
+              <input id="wifi-pw-path" type="text" placeholder="Otomatis sesuai profil">
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary">Kirim Perubahan Wi-Fi</button>
+        </form>
+      </div>
+
+      <!-- Tab: Custom Params -->
+      <div class="tab-pane" data-pane="params" hidden>
+        <form id="form-params" class="stack-md">
+          <div id="params-rows" class="stack-sm"></div>
+          <div class="row-between">
+            <button type="button" id="btn-add-param-row" class="btn btn-secondary btn-sm">+ Tambah Baris</button>
+            <button type="submit" class="btn btn-primary btn-sm">Kirim SetParameterValues</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Tab: Discovery -->
+      <div class="tab-pane" data-pane="discover" hidden>
+        <form id="form-discover" class="stack-sm">
+          <div class="field">
+            <label for="discover-path">Subtree Path</label>
+            <input id="discover-path" type="text" placeholder="Kosong = Root, atau mis. InternetGatewayDevice.WANDevice.1.">
+          </div>
+          <div class="chip-row">
+            <button type="button" class="chip" data-path="">Root</button>
+            <button type="button" class="chip" data-path="InternetGatewayDevice.WANDevice.1.">WANDevice.1.</button>
+            <button type="button" class="chip" data-path="InternetGatewayDevice.LANDevice.1.WLANConfiguration.">WLAN</button>
+            <button type="button" class="chip" data-path="Device.Optical.">Device.Optical.</button>
+          </div>
+          <div class="row-between">
+            <label class="checkbox-row">
+              <input id="discover-next-level" type="checkbox" checked>
+              <span>NextLevel saja (cepat)</span>
+            </label>
+            <button type="submit" class="btn btn-primary btn-sm">Mulai Discovery</button>
+          </div>
+        </form>
+        <div id="discover-status" class="muted-note"></div>
+        <div id="discover-results" class="table-wrap" hidden>
+          <table class="data-table compact">
+            <thead><tr><th>Parameter Path</th><th>Writable</th><th class="act">Salin</th></tr></thead>
+            <tbody id="tbody-discover"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab: Tasks -->
+      <div class="tab-pane" data-pane="tasks" hidden>
+        <div class="row-between mb-sm">
+          <span class="muted-note">Riwayat eksekusi task perangkat ini</span>
+          <button type="button" id="btn-reload-tasks" class="btn btn-secondary btn-sm">Muat Ulang</button>
+        </div>
+        <div id="tasks-list" class="stack-sm"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Dialog: Profile Create/Edit -->
+  <dialog id="dialog-profile" class="modal modal-lg">
+    <form id="form-profile" class="modal-box" method="dialog">
+      <div class="modal-head">
+        <h3 id="dialog-profile-title">Tambah Device Profile</h3>
+        <button type="button" class="icon-btn" data-close-dialog="dialog-profile" aria-label="Tutup"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div class="modal-body stack-sm">
+        <input type="hidden" id="prof-id">
+        <div class="grid-3">
+          <div class="field">
+            <label for="prof-name">Nama Profil</label>
+            <input id="prof-name" type="text" required placeholder="Mis. VSOL GPON">
+          </div>
+          <div class="field">
+            <label for="prof-priority">Prioritas</label>
+            <input id="prof-priority" type="number" value="100">
+          </div>
+          <div class="field">
+            <label for="prof-dm">Data Model</label>
+            <select id="prof-dm">
+              <option value="TR-098">TR-098</option>
+              <option value="TR-181">TR-181</option>
+              <option value="ANY">ANY</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div class="field">
+            <label for="prof-oui">OUI (opsional)</label>
+            <input id="prof-oui" type="text" placeholder="00259E">
+          </div>
+          <div class="field">
+            <label for="prof-mfg">Manufacturer (opsional)</label>
+            <input id="prof-mfg" type="text" placeholder="VSOL">
+          </div>
+          <div class="field">
+            <label for="prof-pc">ProductClass (opsional)</label>
+            <input id="prof-pc" type="text" placeholder="V2802D">
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="prof-rx">RX Power Paths (1 per baris)</label>
+            <textarea id="prof-rx" rows="2" class="mono"></textarea>
+          </div>
+          <div class="field">
+            <label for="prof-tx">TX Power Paths (1 per baris)</label>
+            <textarea id="prof-tx" rows="2" class="mono"></textarea>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="prof-temp">Temperature Paths (1 per baris)</label>
+            <textarea id="prof-temp" rows="2" class="mono"></textarea>
+          </div>
+          <div class="field">
+            <label for="prof-refresh">Refresh Paths (1 per baris)</label>
+            <textarea id="prof-refresh" rows="2" class="mono"></textarea>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="prof-ssid-tpl">SSID Template ({i})</label>
+            <input id="prof-ssid-tpl" type="text" class="mono" placeholder="InternetGatewayDevice.LANDevice.1.WLANConfiguration.{i}.SSID">
+          </div>
+          <div class="field">
+            <label for="prof-pw-tpl">Wi-Fi Password Template ({i})</label>
+            <input id="prof-pw-tpl" type="text" class="mono" placeholder="...PreSharedKey.1.PreSharedKey">
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="prof-pw-fb">Wi-Fi Password Fallback (1 per baris)</label>
+            <textarea id="prof-pw-fb" rows="2" class="mono"></textarea>
+          </div>
+          <div class="field">
+            <label for="prof-pppoe">PPPoE Username Paths (1 per baris)</label>
+            <textarea id="prof-pppoe" rows="2" class="mono"></textarea>
+          </div>
+        </div>
+        <div class="field">
+          <label for="prof-ext-ip">External IP Paths (1 per baris)</label>
+          <textarea id="prof-ext-ip" rows="2" class="mono"></textarea>
+        </div>
+        <div class="grid-3">
+          <div class="field">
+            <label for="prof-rx-scale">RX Scale (opsional)</label>
+            <input id="prof-rx-scale" type="number" step="any" placeholder="Mis. 0.1">
+          </div>
+          <div class="field">
+            <label for="prof-tx-scale">TX Scale (opsional)</label>
+            <input id="prof-tx-scale" type="number" step="any" placeholder="Mis. 0.1">
+          </div>
+          <div class="field">
+            <label for="prof-temp-scale">Temp Scale (opsional)</label>
+            <input id="prof-temp-scale" type="number" step="any" placeholder="Mis. 0.01">
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="prof-active" type="checkbox" checked>
+          <span>Profil Aktif</span>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-dialog="dialog-profile">Batal</button>
+        <button type="submit" class="btn btn-primary">Simpan Profil</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Confirmation -->
+  <dialog id="dialog-confirm" class="modal modal-sm">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 id="confirm-title">Konfirmasi</h3>
+      </div>
+      <p id="confirm-message" class="modal-body"></p>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-dialog="dialog-confirm">Batal</button>
+        <button type="button" id="btn-confirm-ok" class="btn btn-danger">Ya, Lanjutkan</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+</body>
+</html>

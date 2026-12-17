@@ -1,0 +1,59 @@
+pub mod ai;
+pub mod ai_chat;
+pub mod auth;
+pub mod cors;
+pub mod devices;
+pub mod profiles;
+pub mod settings;
+
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+
+use crate::cwmp::handler::cwmp_endpoint;
+use crate::state::AppState;
+
+pub async fn health() -> Json<Value> {
+    Json(json!({ "status": "ok" }))
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/", post(cwmp_endpoint))
+        .route("/cwmp", post(cwmp_endpoint))
+        .route("/cwmp/", post(cwmp_endpoint))
+        .route("/health", get(health))
+        .route("/api/v1/stats", get(devices::get_stats))
+        .route(
+            "/api/v1/settings",
+            get(settings::get_settings)
+                .put(settings::update_settings)
+                .patch(settings::update_settings),
+        )
+        .route("/api/v1/devices", get(devices::list_devices))
+        .route(
+            "/api/v1/devices/{sn}",
+            get(devices::get_device).delete(devices::delete_device),
+        )
+        .route("/api/v1/devices/{sn}/wifi", post(devices::set_wifi))
+        .route("/api/v1/devices/{sn}/params", post(devices::set_params))
+        .route("/api/v1/devices/{sn}/reboot", post(devices::reboot_device))
+        .route("/api/v1/devices/{sn}/refresh", post(devices::refresh_device))
+        .route("/api/v1/devices/{sn}/discover", post(devices::discover_device))
+        .route("/api/v1/devices/{sn}/tasks", get(devices::list_device_tasks))
+        .route("/api/v1/tasks/{id}", get(devices::get_task))
+        .route(
+            "/api/v1/profiles",
+            post(profiles::create_profile).get(profiles::list_profiles),
+        )
+        .route(
+            "/api/v1/profiles/{id}",
+            get(profiles::get_profile)
+                .patch(profiles::update_profile)
+                .put(profiles::update_profile)
+                .delete(profiles::delete_profile),
+        )
+        .route("/api/v1/ai/models", get(ai::list_ai_models))
+        .route("/api/v1/ai/suggest-profile", post(ai::suggest_profile))
+        .route("/api/v1/ai/chat", post(ai_chat::ai_chat))
+}

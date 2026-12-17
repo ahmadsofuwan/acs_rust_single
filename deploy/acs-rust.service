@@ -1,0 +1,25 @@
+[Unit]
+Description=ACS Rust TR-069 (CWMP) Single-Tenant Server
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=acs
+Group=acs
+WorkingDirectory=/opt/acs-rust
+EnvironmentFile=/opt/acs-rust/.env
+ExecStart=/opt/acs-rust/acs-rust
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LimitNOFILE=65536
+
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
