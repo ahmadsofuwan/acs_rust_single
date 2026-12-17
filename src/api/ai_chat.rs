@@ -7,7 +7,10 @@ use serde_json::{json, Value};
 
 use crate::api::auth::ApiAuth;
 use crate::api::devices::{sanitize_device_for_api, spawn_connection_request};
-use crate::api::presets::{create_preset, list_presets, update_preset, CreatePresetRequest, UpdatePresetRequest};
+use crate::api::presets::{
+    create_preset, delete_preset, list_presets, reset_preset_runs, update_preset,
+    CreatePresetRequest, UpdatePresetRequest,
+};
 use crate::db::{self, Device};
 use crate::error::AppError;
 use crate::profiles::{DeviceProfile, DeviceProfileRow, ProfileParamMap};
@@ -260,6 +263,34 @@ pub fn tool_definitions() -> Value {
                     "required": ["id"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "delete_preset",
+                "description": "Hapus provisioning_preset berdasarkan id dan muat ulang cache RAM. Hanya panggil jika user meminta eksplisit.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "integer" }
+                    },
+                    "required": ["id"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "reset_preset_runs",
+                "description": "Reset cooldown dan fault backoff untuk provisioning_preset tertentu agar langsung dijalankan ulang ke ONT pada Inform berikutnya.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "integer" }
+                    },
+                    "required": ["id"]
+                }
+            }
         }
     ])
 }
@@ -302,7 +333,7 @@ pub async fn ai_chat(
     let system_prompt = "Kamu adalah AI Assistant untuk server ACS TR-069 (CWMP) single-tenant `acs-rust`.\n\
 Kamu memiliki akses langsung ke data live dan fungsi operasional melalui tools:\n\
 - Gunakan tools (`get_system_stats`, `list_devices`, `get_device_detail`, `list_device_tasks`, `list_profiles`, `list_presets`) untuk memeriksa data nyata sebelum menjawab.\n\
-- Untuk mengonfigurasi modem/ONT baru: periksa detail ONT (`get_device_detail`), jalankan `discover_device` jika belum ada discovery tree, lalu buat/update profil via `create_profile`/`update_profile` atau buat/update auto-provisioning preset via `create_preset`/`update_preset`.\n\
+- Untuk mengonfigurasi modem/ONT baru: periksa detail ONT (`get_device_detail`), jalankan `discover_device` jika belum ada discovery tree, lalu buat/update profil via `create_profile`/`update_profile` atau kelola auto-provisioning preset via `create_preset`/`update_preset`/`reset_preset_runs`/`delete_preset` (panggil `delete_preset` hanya jika diminta eksplisit).\n\
 - JANGAN pernah mengarang angka, serial number, atau status database. Jawab ringkas, akurat, dan dalam Bahasa Indonesia.";
 
     let mut messages: Vec<Value> = Vec::with_capacity(req.messages.len() + 1);
@@ -828,6 +859,28 @@ async fn run_tool_inner(
                 serde_json::to_value(res.0).unwrap_or(Value::Null),
             ))
         }
+        "delete_preset" => {
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| AppError::BadRequest("id wajib diisi".to_string()))?;
+            delete_preset(ApiAuth, State(state.clone()), axum::extract::Path(id)).await?;
+            Ok((
+                format!("Preset #{id} dihapus"),
+                json!({ "id": id, "deleted": true }),
+            ))
+        }
+        "reset_preset_runs" => {
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| AppError::BadRequest("id wajib diisi".to_string()))?;
+            let res = reset_preset_runs(ApiAuth, State(state.clone()), axum::extract::Path(id)).await?;
+            Ok((
+                format!("Cooldown & fault backoff preset #{id} direset"),
+                res.0,
+            ))
+        }
         other => Err(AppError::BadRequest(format!("Unknown tool: {other}"))),
     }
 }
@@ -895,7 +948,7 @@ mod tests {
     fn tool_definitions_are_valid_openai_schemas() {
         let tools = tool_definitions();
         let arr = tools.as_array().expect("tools must be array");
-        assert_eq!(arr.len(), 13);
+        assert_eq!(arr.len(), 15);
         for t in arr {
             assert_eq!(t.get("type").and_then(|v| v.as_str()), Some("function"));
             assert!(t.get("function").and_then(|f| f.get("name")).is_some());
