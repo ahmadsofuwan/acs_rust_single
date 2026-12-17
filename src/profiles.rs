@@ -37,6 +37,8 @@ pub struct ProfileParamMap {
     pub tx_power_formula: Option<String>,
     #[serde(default)]
     pub custom_fields: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub capabilities: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -217,6 +219,63 @@ pub fn expand_wlan_template(template: &str, wlan_index: u32) -> String {
     template.replace("{i}", &wlan_index.max(1).to_string())
 }
 
+impl DeviceProfile {
+    pub fn capability_paths(&self, key: &str) -> Vec<String> {
+        let needle = key.trim();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let found = self.param_map.capabilities.get(needle).or_else(|| {
+            self.param_map
+                .capabilities
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(needle))
+                .map(|(_, v)| v)
+        });
+        found
+            .map(|list| {
+                list.iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+pub fn builtin_capability_fallbacks(key: &str, data_model: DataModel) -> Vec<&'static str> {
+    let k = key.trim().to_ascii_lowercase();
+    match (data_model, k.as_str()) {
+        (DataModel::Tr098, "web_admin_name") => vec![
+            "InternetGatewayDevice.User.1.Username",
+            "InternetGatewayDevice.X_ZTE-COM_UserInfo.AdminName",
+            "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.UserName",
+        ],
+        (DataModel::Tr098, "web_admin_password") => vec![
+            "InternetGatewayDevice.User.1.Password",
+            "InternetGatewayDevice.X_ZTE-COM_UserInfo.AdminPassword",
+            "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.Password",
+        ],
+        (DataModel::Tr098, "web_user_name") => vec![
+            "InternetGatewayDevice.User.2.Username",
+            "InternetGatewayDevice.X_ZTE-COM_UserInfo.UserName",
+            "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.1.UserName",
+            "InternetGatewayDevice.UserInterface.X_FH_Account.Username",
+        ],
+        (DataModel::Tr098, "web_user_password") => vec![
+            "InternetGatewayDevice.User.2.Password",
+            "InternetGatewayDevice.X_ZTE-COM_UserInfo.UserPassword",
+            "InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.1.Password",
+            "InternetGatewayDevice.UserInterface.X_FH_Account.Password",
+        ],
+        (DataModel::Tr181, "web_admin_name") => vec!["Device.Users.User.1.Username"],
+        (DataModel::Tr181, "web_admin_password") => vec!["Device.Users.User.1.Password"],
+        (DataModel::Tr181, "web_user_name") => vec!["Device.Users.User.2.Username"],
+        (DataModel::Tr181, "web_user_password") => vec!["Device.Users.User.2.Password"],
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,5 +343,25 @@ mod tests {
             expand_wlan_template("Device.WiFi.SSID.{i}.SSID", 2),
             "Device.WiFi.SSID.2.SSID"
         );
+    }
+
+    #[test]
+    fn resolves_capabilities_and_builtin_fallbacks() {
+        let mut prof = dummy_profile(10, "ZTE", None, Some("ZTE"), None, 50, "TR-098");
+        prof.param_map.capabilities.insert(
+            "web_user_password".to_string(),
+            vec![
+                "InternetGatewayDevice.User.2.Password".to_string(),
+                "InternetGatewayDevice.X_ZTE-COM_UserInfo.UserPassword".to_string(),
+            ],
+        );
+
+        let paths = prof.capability_paths("WEB_USER_PASSWORD");
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[0], "InternetGatewayDevice.User.2.Password");
+
+        let fb = builtin_capability_fallbacks("web_admin_password", DataModel::Tr098);
+        assert!(fb.contains(&"InternetGatewayDevice.User.1.Password"));
+        assert!(builtin_capability_fallbacks("unknown_cap", DataModel::Tr098).is_empty());
     }
 }

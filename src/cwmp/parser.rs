@@ -92,6 +92,18 @@ impl CwmpFault {
                 && (p.eq_ignore_ascii_case(param_name) || p.is_empty())
         })
     }
+
+    pub fn is_retryable_preset_fault(&self) -> bool {
+        if matches!(
+            self.cwmp_fault_code.as_deref(),
+            Some("9005" | "9007" | "9008")
+        ) {
+            return true;
+        }
+        self.param_faults
+            .iter()
+            .any(|(_, c, _)| matches!(c.as_str(), "9005" | "9007" | "9008"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

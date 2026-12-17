@@ -93,6 +93,8 @@ Mengembalikan `{ cwmp_username, cwmp_auth_enabled, cwmp_password_set, conn_req_u
 - `POST /api/v1/profiles`
 - `GET / PATCH / PUT / DELETE /api/v1/profiles/{id}`
 
+`param_map.capabilities` memetakan *logical capability* (mis. `web_admin_name`, `web_admin_password`, `web_user_name`, `web_user_password`, atau key kustom apa pun) ke daftar kandidat path TR-069 terurut.
+
 ---
 
 ## 8. Presets / Auto-Provisioning (`/api/v1/presets`)
@@ -103,7 +105,7 @@ Aturan otomatis saat ONT mengirim Inform (`ON_NEW`, `0 BOOTSTRAP`, `1 BOOT`, `2 
 - `GET / PATCH / PUT / DELETE /api/v1/presets/{id}`
 - `POST /api/v1/presets/{id}/reset-runs` — Reset cooldown & fault backoff per-ONT agar preset dijalankan ulang pada Inform berikutnya
 
-Placeholder yang didukung di `actions`: `{root}` (`InternetGatewayDevice` / `Device`), `{inform_interval}`, `{cwmp_username}`, `{cwmp_password}`, `{conn_req_username}`, `{conn_req_password}`, `{serial_number}`, `{oui}`, `{product_class}`.
+Placeholder yang didukung di `actions`: `{root}` (`InternetGatewayDevice` / `Device`), `{inform_interval}`, `{cwmp_username}`, `{cwmp_password}`, `{conn_req_username}`, `{conn_req_password}`, `{serial_number}`, `{oui}`, `{product_class}`, dan `{cap:<key>}` (di-resolve otomatis dari `DeviceProfile.param_map.capabilities` + built-in fallback). Setiap item `SET_PARAMS` juga mendukung `fallback_names: [...]` untuk auto-retry saat ONT membalas Fault `9005`/`9007`/`9008`, dan varian yang berhasil otomatis dipelajari per `(preset, manufacturer, product_class, software_major)`.
 
 ---
 

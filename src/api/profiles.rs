@@ -101,6 +101,7 @@ pub async fn create_profile(
     .await?;
 
     state.profiles.load_from_db(&state.db).await?;
+    state.presets.invalidate_all_learned_variants();
     Ok((StatusCode::CREATED, Json(DeviceProfile::from(row))))
 }
 
@@ -169,6 +170,7 @@ pub async fn update_profile(
     .await?;
 
     state.profiles.load_from_db(&state.db).await?;
+    state.presets.invalidate_all_learned_variants();
     Ok(Json(DeviceProfile::from(updated)))
 }
 
@@ -185,5 +187,6 @@ pub async fn delete_profile(
         return Err(AppError::NotFound(format!("Profile {id} not found")));
     }
     state.profiles.load_from_db(&state.db).await?;
+    state.presets.invalidate_all_learned_variants();
     Ok(StatusCode::NO_CONTENT)
 }

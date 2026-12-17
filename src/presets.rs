@@ -9,6 +9,7 @@ use sqlx::PgPool;
 
 use crate::config::Config;
 use crate::cwmp::parser::{DataModel, InformData};
+use crate::profiles::{builtin_capability_fallbacks, DeviceProfile};
 use crate::settings::AcsSettings;
 
 const MAX_RPCS_PER_SESSION: usize = 12;
@@ -149,6 +150,8 @@ impl PresetMatchFilter {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PresetParamSpec {
     pub name: String,
+    #[serde(default)]
+    pub fallback_names: Vec<String>,
     pub value: String,
     #[serde(rename = "type", default = "default_xsd_string")]
     pub xsd_type: String,
@@ -252,7 +255,7 @@ pub enum PlannedPresetRpc {
     SetParams {
         preset_id: i64,
         preset_name: String,
-        params: Vec<(String, String, String)>,
+        attempts: Vec<(usize, Vec<(String, String, String)>)>,
         mark_preset_done: bool,
     },
     Refresh {
@@ -283,6 +286,7 @@ pub struct PresetStore {
     presets: RwLock<Vec<ProvisioningPreset>>,
     runs: DashMap<(String, i64), PresetRunState>,
     stats: DashMap<i64, PresetStatsInner>,
+    learned_variants: DashMap<(i64, String, String, String), usize>,
 }
 
 pub fn normalize_and_validate_events(events: &[String]) -> Result<Vec<String>, String> {
@@ -380,9 +384,122 @@ fn expand_placeholders(
         .replace("{product_class}", inform.product_class.as_deref().unwrap_or(""))
 }
 
+fn extract_cap_key(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("{cap:") {
+        return rest.strip_suffix('}').map(str::trim).filter(|s| !s.is_empty());
+    }
+    if let Some(rest) = trimmed.strip_prefix("@cap:") {
+        let k = rest.trim();
+        if !k.is_empty() {
+            return Some(k);
+        }
+    }
+    None
+}
+
+fn push_unique_path(out: &mut Vec<String>, candidate: String) {
+    let trimmed = candidate.trim().to_string();
+    if !trimmed.is_empty() && !out.contains(&trimmed) {
+        out.push(trimmed);
+    }
+}
+
+fn resolve_param_candidates(
+    spec: &PresetParamSpec,
+    inform: &InformData,
+    profile: Option<&DeviceProfile>,
+    settings: &AcsSettings,
+    cfg: &Config,
+) -> Vec<String> {
+    let mut out = Vec::new();
+
+    if let Some(cap_key) = extract_cap_key(&spec.name) {
+        if let Some(prof) = profile {
+            for p in prof.capability_paths(cap_key) {
+                push_unique_path(&mut out, expand_placeholders(&p, inform, settings, cfg));
+            }
+        }
+        for fb in &spec.fallback_names {
+            if let Some(fb_cap) = extract_cap_key(fb) {
+                if let Some(prof) = profile {
+                    for p in prof.capability_paths(fb_cap) {
+                        push_unique_path(&mut out, expand_placeholders(&p, inform, settings, cfg));
+                    }
+                }
+                for b in builtin_capability_fallbacks(fb_cap, inform.telemetry.data_model) {
+                    push_unique_path(&mut out, b.to_string());
+                }
+            } else {
+                push_unique_path(&mut out, expand_placeholders(fb, inform, settings, cfg));
+            }
+        }
+        for b in builtin_capability_fallbacks(cap_key, inform.telemetry.data_model) {
+            push_unique_path(&mut out, b.to_string());
+        }
+    } else {
+        push_unique_path(
+            &mut out,
+            expand_placeholders(&spec.name, inform, settings, cfg),
+        );
+        for fb in &spec.fallback_names {
+            if let Some(fb_cap) = extract_cap_key(fb) {
+                if let Some(prof) = profile {
+                    for p in prof.capability_paths(fb_cap) {
+                        push_unique_path(&mut out, expand_placeholders(&p, inform, settings, cfg));
+                    }
+                }
+                for b in builtin_capability_fallbacks(fb_cap, inform.telemetry.data_model) {
+                    push_unique_path(&mut out, b.to_string());
+                }
+            } else {
+                push_unique_path(&mut out, expand_placeholders(fb, inform, settings, cfg));
+            }
+        }
+    }
+
+    out
+}
+
+pub fn software_major(sw: Option<&str>) -> String {
+    let Some(s) = sw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    let head = s.split('.').next().unwrap_or(s);
+    head.chars().take(8).collect::<String>().to_ascii_lowercase()
+}
+
 impl PresetStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn record_learned_variant(
+        &self,
+        preset_id: i64,
+        mfg: Option<&str>,
+        pc: Option<&str>,
+        sw: Option<&str>,
+        variant_idx: usize,
+    ) {
+        if self.learned_variants.len() >= 50_000 {
+            self.learned_variants.clear();
+        }
+        let key = (
+            preset_id,
+            mfg.unwrap_or_default().trim().to_ascii_lowercase(),
+            pc.unwrap_or_default().trim().to_ascii_lowercase(),
+            software_major(sw),
+        );
+        self.learned_variants.insert(key, variant_idx);
+    }
+
+    pub fn invalidate_learned_variants_for_preset(&self, preset_id: i64) {
+        self.learned_variants.retain(|k, _| k.0 != preset_id);
+    }
+
+    pub fn invalidate_all_learned_variants(&self) {
+        self.learned_variants.clear();
     }
 
     pub async fn load_from_db(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -414,6 +531,7 @@ impl PresetStore {
         &self,
         inform: &InformData,
         is_new: bool,
+        profile: Option<&DeviceProfile>,
         settings: &AcsSettings,
         cfg: &Config,
     ) -> VecDeque<PlannedPresetRpc> {
@@ -477,11 +595,20 @@ impl PresetStore {
             for action in &preset.actions {
                 match action {
                     PresetAction::SetParams { parameters } => {
+                        struct ResolvedParam {
+                            candidates: Vec<String>,
+                            value: String,
+                            xsd_type: String,
+                        }
                         let mut resolved = Vec::new();
                         for p in parameters {
-                            let name = expand_placeholders(&p.name, inform, settings, cfg);
                             let val = expand_placeholders(&p.value, inform, settings, cfg);
                             if p.skip_if_empty && val.trim().is_empty() {
+                                continue;
+                            }
+                            let candidates =
+                                resolve_param_candidates(p, inform, profile, settings, cfg);
+                            if candidates.is_empty() {
                                 continue;
                             }
                             let xsd_type = if p.xsd_type.trim().is_empty() {
@@ -489,15 +616,72 @@ impl PresetStore {
                             } else {
                                 p.xsd_type.trim().to_string()
                             };
-                            resolved.push((name, val, xsd_type));
+                            resolved.push(ResolvedParam {
+                                candidates,
+                                value: val,
+                                xsd_type,
+                            });
                         }
                         if !resolved.is_empty() {
-                            preset_rpcs.push(PlannedPresetRpc::SetParams {
-                                preset_id: preset.id,
-                                preset_name: preset.name.clone(),
-                                params: resolved,
-                                mark_preset_done: false,
-                            });
+                            let max_variants = resolved
+                                .iter()
+                                .map(|r| r.candidates.len())
+                                .max()
+                                .unwrap_or(1)
+                                .min(6);
+                            let mut attempts: Vec<(usize, Vec<(String, String, String)>)> =
+                                Vec::with_capacity(max_variants);
+                            for v in 0..max_variants {
+                                let attempt_params: Vec<(String, String, String)> = resolved
+                                    .iter()
+                                    .map(|r| {
+                                        let path = r
+                                            .candidates
+                                            .get(v)
+                                            .or_else(|| r.candidates.last())
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        (path, r.value.clone(), r.xsd_type.clone())
+                                    })
+                                    .collect();
+                                if !attempts.iter().any(|(_, existing)| existing == &attempt_params) {
+                                    attempts.push((v, attempt_params));
+                                }
+                            }
+
+                            let learned_key = (
+                                preset.id,
+                                inform
+                                    .manufacturer
+                                    .as_deref()
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_ascii_lowercase(),
+                                inform
+                                    .product_class
+                                    .as_deref()
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_ascii_lowercase(),
+                                software_major(inform.telemetry.software_version.as_deref()),
+                            );
+                            if let Some(learned_idx) = self.learned_variants.get(&learned_key).map(|r| *r) {
+                                if let Some(pos) = attempts.iter().position(|(idx, _)| *idx == learned_idx) {
+                                    if pos > 0 {
+                                        let chosen = attempts.remove(pos);
+                                        attempts.insert(0, chosen);
+                                    }
+                                }
+                            }
+
+                            if !attempts.is_empty() {
+                                preset_rpcs.push(PlannedPresetRpc::SetParams {
+                                    preset_id: preset.id,
+                                    preset_name: preset.name.clone(),
+                                    attempts,
+                                    mark_preset_done: false,
+                                });
+                            }
                         }
                     }
                     PresetAction::Refresh { parameters } => {
@@ -617,6 +801,7 @@ impl PresetStore {
 
     pub fn invalidate_preset_runs(&self, preset_id: i64) {
         self.runs.retain(|(_, pid), _| *pid != preset_id);
+        self.invalidate_learned_variants_for_preset(preset_id);
     }
 
     pub fn invalidate_runs_for_placeholder(&self, needle: &str) {
@@ -625,9 +810,11 @@ impl PresetStore {
                 .iter()
                 .filter(|p| {
                     p.actions.iter().any(|a| match a {
-                        PresetAction::SetParams { parameters } => parameters
-                            .iter()
-                            .any(|sp| sp.name.contains(needle) || sp.value.contains(needle)),
+                        PresetAction::SetParams { parameters } => parameters.iter().any(|sp| {
+                            sp.name.contains(needle)
+                                || sp.value.contains(needle)
+                                || sp.fallback_names.iter().any(|f| f.contains(needle))
+                        }),
                         PresetAction::Refresh { parameters } => {
                             parameters.iter().any(|s| s.contains(needle))
                         }
@@ -772,12 +959,14 @@ mod tests {
                 parameters: vec![
                     PresetParamSpec {
                         name: "{root}.ManagementServer.PeriodicInformInterval".to_string(),
+                        fallback_names: Vec::new(),
                         value: "{inform_interval}".to_string(),
                         xsd_type: "xsd:unsignedInt".to_string(),
                         skip_if_empty: false,
                     },
                     PresetParamSpec {
                         name: "{root}.ManagementServer.ConnectionRequestUsername".to_string(),
+                        fallback_names: Vec::new(),
                         value: "{conn_req_username}".to_string(),
                         xsd_type: "xsd:string".to_string(),
                         skip_if_empty: true,
@@ -792,15 +981,16 @@ mod tests {
         let settings = test_settings(600, "bbn", "bbnet");
         let inform = test_inform("ZTEG123", "ZTE", "F609", DataModel::Tr181, &["0 BOOTSTRAP"]);
 
-        let plan = store.plan_session_actions(&inform, false, &settings, &cfg);
+        let plan = store.plan_session_actions(&inform, false, None, &settings, &cfg);
         assert_eq!(plan.len(), 1);
         match &plan[0] {
             PlannedPresetRpc::SetParams {
-                params,
+                attempts,
                 mark_preset_done,
                 ..
             } => {
                 assert!(*mark_preset_done);
+                let params = &attempts[0].1;
                 assert_eq!(params[0].0, "Device.ManagementServer.PeriodicInformInterval");
                 assert_eq!(params[0].1, "600");
                 assert_eq!(params[1].0, "Device.ManagementServer.ConnectionRequestUsername");
@@ -813,10 +1003,10 @@ mod tests {
         let mut empty_cfg = test_cfg();
         empty_cfg.conn_req_username.clear();
         let empty_settings = test_settings(600, "", "");
-        let plan2 = store.plan_session_actions(&inform, false, &empty_settings, &empty_cfg);
+        let plan2 = store.plan_session_actions(&inform, false, None, &empty_settings, &empty_cfg);
         match &plan2[0] {
-            PlannedPresetRpc::SetParams { params, .. } => {
-                assert_eq!(params.len(), 1);
+            PlannedPresetRpc::SetParams { attempts, .. } => {
+                assert_eq!(attempts[0].1.len(), 1);
             }
             _ => panic!("expected SetParams"),
         }
@@ -838,6 +1028,7 @@ mod tests {
             actions: vec![PresetAction::SetParams {
                 parameters: vec![PresetParamSpec {
                     name: "{root}.ManagementServer.PeriodicInformInterval".to_string(),
+                    fallback_names: Vec::new(),
                     value: "{inform_interval}".to_string(),
                     xsd_type: "xsd:unsignedInt".to_string(),
                     skip_if_empty: false,
@@ -852,17 +1043,17 @@ mod tests {
         let periodic = test_inform("SN1", "ZTE", "F609", DataModel::Tr098, &["2 PERIODIC"]);
         let bootstrap = test_inform("SN1", "ZTE", "F609", DataModel::Tr098, &["0 BOOTSTRAP"]);
 
-        assert_eq!(store.plan_session_actions(&periodic, false, &settings, &cfg).len(), 1);
+        assert_eq!(store.plan_session_actions(&periodic, false, None, &settings, &cfg).len(), 1);
         store.record_success("SN1", 10);
 
         // Within 86400s cooldown, periodic is skipped
-        assert_eq!(store.plan_session_actions(&periodic, false, &settings, &cfg).len(), 0);
+        assert_eq!(store.plan_session_actions(&periodic, false, None, &settings, &cfg).len(), 0);
         // Bootstrap still forces execution
-        assert_eq!(store.plan_session_actions(&bootstrap, false, &settings, &cfg).len(), 1);
+        assert_eq!(store.plan_session_actions(&bootstrap, false, None, &settings, &cfg).len(), 1);
 
         // Invalidating placeholder clears run history so periodic runs again
         store.invalidate_runs_for_placeholder("{inform_interval}");
-        assert_eq!(store.plan_session_actions(&periodic, false, &settings, &cfg).len(), 1);
+        assert_eq!(store.plan_session_actions(&periodic, false, None, &settings, &cfg).len(), 1);
     }
 
     #[test]
@@ -889,8 +1080,8 @@ mod tests {
         let bootstrap = test_inform("SN2", "ZTE", "F609", DataModel::Tr098, &["0 BOOTSTRAP"]);
 
         store.record_failure("SN2", 20, Some("ZTE"), Some("F609"), "9005: Invalid param");
-        assert_eq!(store.plan_session_actions(&periodic, false, &settings, &cfg).len(), 0);
-        assert_eq!(store.plan_session_actions(&bootstrap, false, &settings, &cfg).len(), 1);
+        assert_eq!(store.plan_session_actions(&periodic, false, None, &settings, &cfg).len(), 0);
+        assert_eq!(store.plan_session_actions(&bootstrap, false, None, &settings, &cfg).len(), 1);
         assert_eq!(store.stats_for(20).failed_count, 1);
     }
 
@@ -916,5 +1107,85 @@ mod tests {
         let actions: Vec<PresetAction> = serde_json::from_str(raw).expect("valid seeded json");
         assert_eq!(actions.len(), 2);
         assert!(validate_actions(&actions).is_ok());
+    }
+
+    #[test]
+    fn capability_resolution_and_learned_variant_reordering_work() {
+        let store = PresetStore::new();
+        store.set_presets_for_test(vec![ProvisioningPreset {
+            id: 30,
+            name: "Universal User".to_string(),
+            description: String::new(),
+            priority: 100,
+            is_active: true,
+            events: vec!["0 BOOTSTRAP".to_string()],
+            match_filter: PresetMatchFilter::default(),
+            cooldown_secs: 86400,
+            force_on_bootstrap: true,
+            actions: vec![PresetAction::SetParams {
+                parameters: vec![PresetParamSpec {
+                    name: "{cap:web_user_password}".to_string(),
+                    fallback_names: vec!["InternetGatewayDevice.Custom.UserPass".to_string()],
+                    value: "user1234".to_string(),
+                    xsd_type: "xsd:string".to_string(),
+                    skip_if_empty: false,
+                }],
+            }],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }]);
+
+        let mut prof = DeviceProfile {
+            id: 1,
+            name: "ZTE".to_string(),
+            oui: None,
+            manufacturer: Some("ZTE".to_string()),
+            product_class: None,
+            priority: 50,
+            data_model: "TR-098".to_string(),
+            param_map: Default::default(),
+            refresh_paths: Vec::new(),
+            is_active: true,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        prof.param_map.capabilities.insert(
+            "web_user_password".to_string(),
+            vec!["InternetGatewayDevice.Profile.UserPass".to_string()],
+        );
+
+        let cfg = test_cfg();
+        let settings = test_settings(300, "", "");
+        let mut inf_v7 = test_inform("SN_V7", "ZTE", "F609", DataModel::Tr098, &["0 BOOTSTRAP"]);
+        inf_v7.telemetry.software_version = Some("V7.0.10P1T11".to_string());
+
+        let plan = store.plan_session_actions(&inf_v7, false, Some(&prof), &settings, &cfg);
+        let attempts = match &plan[0] {
+            PlannedPresetRpc::SetParams { attempts, .. } => attempts.clone(),
+            _ => panic!("expected SetParams"),
+        };
+        assert_eq!(attempts[0].1[0].0, "InternetGatewayDevice.Profile.UserPass");
+        assert_eq!(attempts[1].1[0].0, "InternetGatewayDevice.Custom.UserPass");
+        assert!(attempts.len() >= 3);
+
+        // Learn variant 2 for F609 V7, should reorder to index 0 for V7, but NOT for V9
+        store.record_learned_variant(30, Some("ZTE"), Some("F609"), Some("V7.0.10P1T11"), 2);
+        let plan_v7 = store.plan_session_actions(&inf_v7, false, Some(&prof), &settings, &cfg);
+        match &plan_v7[0] {
+            PlannedPresetRpc::SetParams { attempts, .. } => {
+                assert_eq!(attempts[0].0, 2);
+            }
+            _ => panic!("expected SetParams"),
+        }
+
+        let mut inf_v9 = test_inform("SN_V9", "ZTE", "F609", DataModel::Tr098, &["0 BOOTSTRAP"]);
+        inf_v9.telemetry.software_version = Some("V9.0.11P1N84A".to_string());
+        let plan_v9 = store.plan_session_actions(&inf_v9, false, Some(&prof), &settings, &cfg);
+        match &plan_v9[0] {
+            PlannedPresetRpc::SetParams { attempts, .. } => {
+                assert_eq!(attempts[0].0, 0);
+            }
+            _ => panic!("expected SetParams"),
+        }
     }
 }

@@ -638,6 +638,7 @@
           <div class="chip-row">
             <button type="button" class="chip" data-preset-tpl="inform">+ Inform Interval</button>
             <button type="button" class="chip" data-preset-tpl="connreq">+ ConnReq Auth</button>
+            <button type="button" class="chip" data-preset-tpl="universal_useradmin">+ User/Admin Universal</button>
             <button type="button" class="chip" data-preset-tpl="zte_useradmin">+ User/Admin ZTE</button>
             <button type="button" class="chip" data-preset-tpl="huawei_useradmin">+ User/Admin Huawei</button>
           </div>
@@ -645,7 +646,7 @@
         <div id="preset-params-rows" class="stack-sm"></div>
         <div class="row-between">
           <button type="button" id="btn-add-preset-param" class="btn btn-secondary btn-sm">+ Tambah Parameter</button>
-          <span class="muted-note" style="margin:0;">Placeholder: <code>{root}</code>, <code>{inform_interval}</code>, <code>{conn_req_username}</code>, <code>{conn_req_password}</code>, <code>{serial_number}</code></span>
+          <span class="muted-note" style="margin:0;">Placeholder: <code>{root}</code>, <code>{inform_interval}</code>, <code>{conn_req_username}</code>, <code>{conn_req_password}</code>, <code>{cap:web_user_password}</code>, <code>{cap:web_admin_password}</code></span>
         </div>
 
         <div id="preset-errors-wrap" class="preset-error-box" hidden>
@@ -746,9 +747,28 @@
             <textarea id="prof-pppoe" rows="2" class="mono"></textarea>
           </div>
         </div>
-        <div class="field">
-          <label for="prof-ext-ip">External IP Paths (1 per baris)</label>
-          <textarea id="prof-ext-ip" rows="2" class="mono"></textarea>
+        <div class="grid-2">
+          <div class="field">
+            <label for="prof-ext-ip">External IP Paths (1 per baris)</label>
+            <textarea id="prof-ext-ip" rows="2" class="mono"></textarea>
+          </div>
+          <div class="field">
+            <label for="prof-rx-formula">RX Power Formula</label>
+            <select id="prof-rx-formula">
+              <option value="">Auto (dBm / mW otomatis)</option>
+              <option value="sff8472_0_1uw">SFF-8472 (0.1 uW → dBm)</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="prof-capabilities">Capabilities / Virtual Paths (1 per baris: <code>key = path1, path2</code>)</label>
+            <textarea id="prof-capabilities" rows="3" class="mono" placeholder="web_user_password = InternetGatewayDevice.User.2.Password, InternetGatewayDevice.X_ZTE-COM_UserInfo.UserPassword"></textarea>
+          </div>
+          <div class="field">
+            <label for="prof-custom-fields">Custom Telemetry Fields (1 per baris: <code>field = path1, path2</code>)</label>
+            <textarea id="prof-custom-fields" rows="3" class="mono" placeholder="pon_mode = InternetGatewayDevice.WANDevice.1.X_VSOL_PON.Mode"></textarea>
+          </div>
         </div>
         <div class="grid-3">
           <div class="field">

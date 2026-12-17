@@ -503,11 +503,13 @@
       .join("");
   }
 
-  function addPresetParamRow(name = "", value = "", type = "xsd:string", skipIfEmpty = false) {
+  function addPresetParamRow(name = "", value = "", type = "xsd:string", skipIfEmpty = false, fallbacks = []) {
     const row = document.createElement("div");
     row.className = "preset-param-row";
+    const fbStr = Array.isArray(fallbacks) ? fallbacks.join(", ") : (fallbacks || "");
     row.innerHTML = `
-      <input type="text" class="mono pp-name" placeholder="Parameter Path (bisa pakai {root})" value="${escapeHtml(name)}">
+      <input type="text" class="mono pp-name" placeholder="Parameter Path / {cap:key}" value="${escapeHtml(name)}">
+      <input type="text" class="mono pp-fallbacks" placeholder="Fallback Paths (opsional, pisah koma)" value="${escapeHtml(fbStr)}">
       <input type="text" class="mono pp-val" placeholder="Value (bisa pakai {inform_interval})" value="${escapeHtml(value)}">
       <select class="pp-type">
         <option value="xsd:string" ${type === "xsd:string" ? "selected" : ""}>string</option>
@@ -576,7 +578,7 @@
     rowsBox.innerHTML = "";
     const setAct = actions.find((a) => a.type === "SET_PARAMS");
     if (setAct && Array.isArray(setAct.parameters)) {
-      setAct.parameters.forEach((p) => addPresetParamRow(p.name, p.value, p.type || "xsd:string", Boolean(p.skip_if_empty)));
+      setAct.parameters.forEach((p) => addPresetParamRow(p.name, p.value, p.type || "xsd:string", Boolean(p.skip_if_empty), p.fallback_names || []));
     }
 
     const errs = (preset && preset.stats && preset.stats.recent_errors) || [];
@@ -624,6 +626,25 @@
     return val.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   }
 
+  function mapToKvLines(obj) {
+    if (!obj || typeof obj !== "object") return "";
+    return Object.entries(obj)
+      .map(([k, arr]) => `${k} = ${(Array.isArray(arr) ? arr : [arr]).join(", ")}`)
+      .join("\n");
+  }
+
+  function kvLinesToMap(val) {
+    const out = {};
+    linesToArr(val).forEach((line) => {
+      const idx = line.indexOf("=");
+      if (idx <= 0) return;
+      const key = line.slice(0, idx).trim();
+      const paths = csvToArr(line.slice(idx + 1));
+      if (key && paths.length) out[key] = paths;
+    });
+    return out;
+  }
+
   function openProfileDialog(prof = null) {
     $("dialog-profile-title").textContent = prof ? `Edit Profil #${prof.id}` : "Tambah Device Profile";
 
@@ -648,6 +669,9 @@
     $("prof-rx-scale").value = pm.rx_power_scale ?? "";
     $("prof-tx-scale").value = pm.tx_power_scale ?? "";
     $("prof-temp-scale").value = pm.temperature_scale ?? "";
+    $("prof-rx-formula").value = pm.rx_power_formula || "";
+    $("prof-capabilities").value = mapToKvLines(pm.capabilities);
+    $("prof-custom-fields").value = mapToKvLines(pm.custom_fields);
     $("prof-active").checked = prof ? Boolean(prof.is_active) : true;
     $("dialog-profile").showModal();
   }
@@ -1332,6 +1356,11 @@
         } else if (tpl === "connreq") {
           addPresetParamRow("{root}.ManagementServer.ConnectionRequestUsername", "{conn_req_username}", "xsd:string", true);
           addPresetParamRow("{root}.ManagementServer.ConnectionRequestPassword", "{conn_req_password}", "xsd:string", true);
+        } else if (tpl === "universal_useradmin") {
+          addPresetParamRow("{cap:web_user_name}", "user", "xsd:string", false);
+          addPresetParamRow("{cap:web_user_password}", "user1234", "xsd:string", false);
+          addPresetParamRow("{cap:web_admin_name}", "admin", "xsd:string", false);
+          addPresetParamRow("{cap:web_admin_password}", "Telkomdso123", "xsd:string", false);
         } else if (tpl === "zte_useradmin") {
           addPresetParamRow("InternetGatewayDevice.X_ZTE-COM_UserInfo.UserName", "user", "xsd:string", false);
           addPresetParamRow("InternetGatewayDevice.X_ZTE-COM_UserInfo.UserPassword", "user1234", "xsd:string", false);
@@ -1403,6 +1432,7 @@
       const parameters = Array.from($("preset-params-rows").querySelectorAll(".preset-param-row"))
         .map((r) => ({
           name: r.querySelector(".pp-name").value.trim(),
+          fallback_names: csvToArr(r.querySelector(".pp-fallbacks").value),
           value: r.querySelector(".pp-val").value,
           type: r.querySelector(".pp-type").value,
           skip_if_empty: r.querySelector(".pp-skip").checked,
@@ -1504,6 +1534,9 @@
           rx_power_scale: $("prof-rx-scale").value ? Number($("prof-rx-scale").value) : null,
           tx_power_scale: $("prof-tx-scale").value ? Number($("prof-tx-scale").value) : null,
           temperature_scale: $("prof-temp-scale").value ? Number($("prof-temp-scale").value) : null,
+          rx_power_formula: $("prof-rx-formula").value.trim() || null,
+          capabilities: kvLinesToMap($("prof-capabilities").value),
+          custom_fields: kvLinesToMap($("prof-custom-fields").value),
         },
       };
 

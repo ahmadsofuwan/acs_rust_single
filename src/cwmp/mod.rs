@@ -39,6 +39,8 @@ pub enum ActiveRpc {
         preset_id: i64,
         preset_name: String,
         mark_preset_done: bool,
+        current_variant_idx: usize,
+        remaining_attempts: VecDeque<(usize, Vec<(String, String, String)>)>,
     },
     Task {
         task_id: i64,
@@ -53,6 +55,7 @@ pub struct CwmpSession {
     pub oui: Option<String>,
     pub manufacturer: Option<String>,
     pub product_class: Option<String>,
+    pub software_version: Option<String>,
     pub cwmp_ns: String,
     pub data_model: DataModel,
     pub pending_presets: VecDeque<PlannedPresetRpc>,

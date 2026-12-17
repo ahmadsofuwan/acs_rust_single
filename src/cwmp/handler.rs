@@ -153,10 +153,13 @@ async fn handle_soap_message(
             });
 
             let token = Uuid::new_v4().simple().to_string();
-            let pending_presets =
-                state
-                    .presets
-                    .plan_session_actions(&inform, is_new, settings, &state.config);
+            let pending_presets = state.presets.plan_session_actions(
+                &inform,
+                is_new,
+                profile.as_ref(),
+                settings,
+                &state.config,
+            );
 
             state.cwmp_sessions.insert(
                 token.clone(),
@@ -165,6 +168,7 @@ async fn handle_soap_message(
                     oui: inform.oui,
                     manufacturer: inform.manufacturer,
                     product_class: inform.product_class,
+                    software_version: inform.telemetry.software_version.clone(),
                     cwmp_ns: envelope.cwmp_ns.clone(),
                     data_model: inform.telemetry.data_model,
                     pending_presets,
@@ -194,12 +198,19 @@ async fn handle_soap_message(
         }
         CwmpBody::SetParameterValuesResponse { status } => {
             if let Some(token) = session_cookie {
-                let (sn, active_task) = if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
-                    sess.last_activity = Instant::now();
-                    (Some(sess.serial_number.clone()), sess.active_rpc.take())
-                } else {
-                    (None, None)
-                };
+                let (sn, mfg, pc, sw, active_task) =
+                    if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
+                        sess.last_activity = Instant::now();
+                        (
+                            Some(sess.serial_number.clone()),
+                            sess.manufacturer.clone(),
+                            sess.product_class.clone(),
+                            sess.software_version.clone(),
+                            sess.active_rpc.take(),
+                        )
+                    } else {
+                        (None, None, None, None, None)
+                    };
 
                 if let Some(ActiveRpc::Task {
                     task_id,
@@ -249,9 +260,17 @@ async fn handle_soap_message(
                 } else if let Some(ActiveRpc::PresetAction {
                     preset_id,
                     mark_preset_done,
+                    current_variant_idx,
                     ..
                 }) = active_task
                 {
+                    state.presets.record_learned_variant(
+                        preset_id,
+                        mfg.as_deref(),
+                        pc.as_deref(),
+                        sw.as_deref(),
+                        current_variant_idx,
+                    );
                     if mark_preset_done {
                         if let Some(serial_number) = sn {
                             state.presets.record_success(&serial_number, preset_id);
@@ -596,9 +615,49 @@ async fn handle_soap_message(
                 } else if let Some(ActiveRpc::PresetAction {
                     preset_id,
                     preset_name,
+                    mark_preset_done,
+                    mut remaining_attempts,
                     ..
                 }) = active_task
                 {
+                    if fault.is_retryable_preset_fault() {
+                        if let Some((next_variant_idx, next_params)) = remaining_attempts.pop_front()
+                        {
+                            let refs: Vec<(&str, &str, &str)> = next_params
+                                .iter()
+                                .map(|(k, v, t)| (k.as_str(), v.as_str(), t.as_str()))
+                                .collect();
+                            let rpc_id = envelope
+                                .cwmp_id
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| format!("p{}", next_variant_idx + 1));
+                            let xml = build_set_parameter_values(
+                                &rpc_id,
+                                &cwmp_ns,
+                                &refs,
+                                &format!("preset-{preset_id}"),
+                            );
+                            if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
+                                sess.active_rpc = Some(ActiveRpc::PresetAction {
+                                    preset_id,
+                                    preset_name,
+                                    mark_preset_done,
+                                    current_variant_idx: next_variant_idx,
+                                    remaining_attempts,
+                                });
+                            }
+                            tracing::debug!(
+                                sn = ?sn,
+                                preset_id,
+                                next_variant_idx,
+                                fault = %fault.summary(),
+                                "Retrying preset SET_PARAMS with fallback path"
+                            );
+                            return xml_ok_response(xml, state.config.debug_cwmp);
+                        }
+                    }
                     let summary = fault.summary();
                     if let Some(serial_number) = sn.as_deref() {
                         state.presets.record_failure(
@@ -687,27 +746,33 @@ async fn dispatch_next_action(
             PlannedPresetRpc::SetParams {
                 preset_id,
                 preset_name,
-                params,
+                attempts,
                 mark_preset_done,
             } => {
-                if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
-                    sess.active_rpc = Some(ActiveRpc::PresetAction {
-                        preset_id,
-                        preset_name,
-                        mark_preset_done,
-                    });
+                let mut queue: VecDeque<(usize, Vec<(String, String, String)>)> =
+                    attempts.into_iter().collect();
+                if let Some((first_variant_idx, first_params)) = queue.pop_front() {
+                    if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
+                        sess.active_rpc = Some(ActiveRpc::PresetAction {
+                            preset_id,
+                            preset_name,
+                            mark_preset_done,
+                            current_variant_idx: first_variant_idx,
+                            remaining_attempts: queue,
+                        });
+                    }
+                    let refs: Vec<(&str, &str, &str)> = first_params
+                        .iter()
+                        .map(|(k, v, t)| (k.as_str(), v.as_str(), t.as_str()))
+                        .collect();
+                    let xml = build_set_parameter_values(
+                        &rpc_id,
+                        &cwmp_ns,
+                        &refs,
+                        &format!("preset-{preset_id}"),
+                    );
+                    return xml_ok_response(xml, state.config.debug_cwmp);
                 }
-                let refs: Vec<(&str, &str, &str)> = params
-                    .iter()
-                    .map(|(k, v, t)| (k.as_str(), v.as_str(), t.as_str()))
-                    .collect();
-                let xml = build_set_parameter_values(
-                    &rpc_id,
-                    &cwmp_ns,
-                    &refs,
-                    &format!("preset-{preset_id}"),
-                );
-                return xml_ok_response(xml, state.config.debug_cwmp);
             }
             PlannedPresetRpc::Refresh {
                 preset_id,
@@ -720,6 +785,8 @@ async fn dispatch_next_action(
                         preset_id,
                         preset_name,
                         mark_preset_done,
+                        current_variant_idx: 0,
+                        remaining_attempts: VecDeque::new(),
                     });
                 }
                 let names = if custom_params.is_empty() {
