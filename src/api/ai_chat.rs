@@ -113,7 +113,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "create_profile",
-                "description": "Buat device_profile baru untuk merek/model ONT tertentu dan langsung muat ulang ke cache RAM.",
+                "description": "Buat device_profile baru untuk merek/model ONT tertentu dan langsung muat ulang ke cache RAM. Mendukung param_map.capabilities (mapping logical capability seperti web_admin_name, web_admin_password, web_user_name, web_user_password, atau key kustom ke daftar kandidat path), param_map.custom_fields, dan param_map.rx_power_formula ('sff8472_0_1uw').",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -135,7 +135,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "update_profile",
-                "description": "Perbarui device_profile yang sudah ada berdasarkan id dan muat ulang ke cache RAM.",
+                "description": "Perbarui device_profile yang sudah ada berdasarkan id dan muat ulang ke cache RAM. Mendukung param_map.capabilities, param_map.custom_fields, dan param_map.rx_power_formula ('sff8472_0_1uw').",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -223,7 +223,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "create_preset",
-                "description": "Buat provisioning_preset baru (auto-provisioning saat Inform/Bootstrap/Boot) dan langsung aktifkan di cache RAM.",
+                "description": "Buat provisioning_preset baru (auto-provisioning saat Inform/Bootstrap/Boot) dan langsung aktifkan di cache RAM. Mendukung placeholder {cap:<key>} (di-resolve dari DeviceProfile.param_map.capabilities + built-in fallback) serta fallback_names: [...] pada item SET_PARAMS untuk auto-retry saat Fault 9005/9007/9008 & per-model variant learning.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -245,7 +245,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "update_preset",
-                "description": "Perbarui provisioning_preset yang sudah ada berdasarkan id.",
+                "description": "Perbarui provisioning_preset yang sudah ada berdasarkan id. Mendukung placeholder {cap:<key>} dan fallback_names: [...] pada item SET_PARAMS.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -333,7 +333,7 @@ pub async fn ai_chat(
     let system_prompt = "Kamu adalah AI Assistant untuk server ACS TR-069 (CWMP) single-tenant `acs-rust`.\n\
 Kamu memiliki akses langsung ke data live dan fungsi operasional melalui tools:\n\
 - Gunakan tools (`get_system_stats`, `list_devices`, `get_device_detail`, `list_device_tasks`, `list_profiles`, `list_presets`) untuk memeriksa data nyata sebelum menjawab.\n\
-- Untuk mengonfigurasi modem/ONT baru: periksa detail ONT (`get_device_detail`), jalankan `discover_device` jika belum ada discovery tree, lalu buat/update profil via `create_profile`/`update_profile` atau kelola auto-provisioning preset via `create_preset`/`update_preset`/`reset_preset_runs`/`delete_preset` (panggil `delete_preset` hanya jika diminta eksplisit).\n\
+- Untuk mengonfigurasi modem/ONT baru: periksa detail ONT (`get_device_detail`), jalankan `discover_device` jika belum ada discovery tree, lalu buat/update profil via `create_profile`/`update_profile` (gunakan `param_map.capabilities` untuk mapping path logis seperti `web_admin_name`, `web_admin_password`, `web_user_name`, `web_user_password` atau key kustom) atau kelola auto-provisioning preset via `create_preset`/`update_preset`/`reset_preset_runs`/`delete_preset` (gunakan `{cap:<key>}` atau `fallback_names` pada `SET_PARAMS` agar 1 preset berlaku lintas merk/firmware; panggil `delete_preset` hanya jika diminta eksplisit).\n\
 - JANGAN pernah mengarang angka, serial number, atau status database. Jawab ringkas, akurat, dan dalam Bahasa Indonesia.";
 
     let mut messages: Vec<Value> = Vec::with_capacity(req.messages.len() + 1);
@@ -690,6 +690,7 @@ async fn run_tool_inner(
             .await?;
 
             state.profiles.load_from_db(&state.db).await?;
+            state.presets.invalidate_all_learned_variants();
             let prof = DeviceProfile::from(row);
             Ok((
                 format!("Profil '{}' (id={}) berhasil dibuat", prof.name, prof.id),
@@ -756,6 +757,7 @@ async fn run_tool_inner(
             .await?;
 
             state.profiles.load_from_db(&state.db).await?;
+            state.presets.invalidate_all_learned_variants();
             let prof = DeviceProfile::from(updated);
             Ok((
                 format!("Profil '{}' (id={}) diperbarui", prof.name, prof.id),

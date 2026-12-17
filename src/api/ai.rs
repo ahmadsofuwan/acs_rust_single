@@ -409,7 +409,10 @@ Schema for `profile`:\n\
     \"rx_power_scale\": null,\n\
     \"tx_power_scale\": null,\n\
     \"temperature_scale\": null,\n\
-    \"custom_fields\": {}\n\
+    \"rx_power_formula\": \"null or 'sff8472_0_1uw'\",\n\
+    \"tx_power_formula\": \"null or 'sff8472_0_1uw'\",\n\
+    \"custom_fields\": {},\n\
+    \"capabilities\": {\"web_admin_name\": [\"...\"], \"web_admin_password\": [\"...\"], \"web_user_name\": [\"...\"], \"web_user_password\": [\"...\"]}\n\
   },\n\
   \"refresh_paths\": [\"list of key paths to fetch via GetParameterValues\"]\n\
 }\n\
