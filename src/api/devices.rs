@@ -368,65 +368,109 @@ async fn resolve_or_flush_device(state: &AppState, sn: &str) -> Result<Device, A
     Err(AppError::NotFound(format!("Device {sn} not found")))
 }
 
-fn build_connection_request_params(
+fn build_connection_request_candidates(
     state: &AppState,
     device: &Device,
-) -> Option<ConnectionRequestParams> {
-    let url = device.connection_request_url.clone()?;
+) -> Vec<(String, String)> {
     let settings = state.settings.get();
-    let username = device
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    let mut push_unique = |u: &str, p: &str| {
+        let pair = (u.to_string(), p.to_string());
+        if !candidates.contains(&pair) {
+            candidates.push(pair);
+        }
+    };
+
+    if let Some(dev_u) = device
         .extra_params
         .get("connection_request_username")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| {
-            let u = settings.conn_req_username.trim();
-            if u.is_empty() { None } else { Some(u.to_string()) }
-        })
-        .or_else(|| {
-            let u = state.config.conn_req_username.trim();
-            if u.is_empty() { None } else { Some(u.to_string()) }
-        })
-        .unwrap_or(settings.cwmp_username);
-    let password = device
-        .extra_params
-        .get("connection_request_password")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| {
-            let p = settings.conn_req_password.trim();
-            if p.is_empty() { None } else { Some(p.to_string()) }
-        })
-        .or_else(|| {
-            let p = state.config.conn_req_password.trim();
-            if p.is_empty() { None } else { Some(p.to_string()) }
-        })
-        .unwrap_or(settings.cwmp_password);
+    {
+        let dev_p = device
+            .extra_params
+            .get("connection_request_password")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        push_unique(dev_u, dev_p);
+    }
 
-    Some(ConnectionRequestParams {
-        url,
-        username,
-        password,
-        timeout: Duration::from_secs(state.config.conn_req_timeout_secs),
-        allow_loopback: state.config.allow_loopback_conn_req,
-    })
+    let global_u = settings.conn_req_username.trim();
+    if !global_u.is_empty() {
+        push_unique(global_u, settings.conn_req_password.trim());
+    }
+
+    let cfg_u = state.config.conn_req_username.trim();
+    if !cfg_u.is_empty() {
+        push_unique(cfg_u, state.config.conn_req_password.trim());
+    }
+
+    if !settings.cwmp_username.trim().is_empty() {
+        push_unique(settings.cwmp_username.trim(), settings.cwmp_password.trim());
+    }
+
+    push_unique("acs", "acs");
+    push_unique("", "");
+    candidates
+}
+
+async fn trigger_connection_request_with_fallback(
+    state: &AppState,
+    device: &Device,
+    timeout_override: Option<Duration>,
+) -> (bool, Option<u16>, Option<String>) {
+    let Some(url) = device.connection_request_url.clone() else {
+        return (
+            false,
+            None,
+            Some("Device has no ConnectionRequestURL".to_string()),
+        );
+    };
+
+    let timeout = timeout_override.unwrap_or_else(|| Duration::from_secs(state.config.conn_req_timeout_secs));
+    let candidates = build_connection_request_candidates(state, device);
+
+    for (username, password) in candidates {
+        let params = ConnectionRequestParams {
+            url: url.clone(),
+            username,
+            password,
+            timeout,
+            allow_loopback: state.config.allow_loopback_conn_req,
+        };
+        match trigger_connection_request(&state.http_client, &params).await {
+            Ok(401) => continue,
+            Ok(status) => return (true, Some(status), None),
+            Err(e) => return (true, None, Some(e.to_string())),
+        }
+    }
+
+    (
+        true,
+        Some(401),
+        Some("Connection Request returned HTTP 401".to_string()),
+    )
 }
 
 pub fn spawn_connection_request(state: &AppState, device: &Device) -> bool {
-    let Some(params) = build_connection_request_params(state, device) else {
+    if device.connection_request_url.is_none() {
         return false;
-    };
-    let client = state.http_client.clone();
+    }
+    let state_clone = state.clone();
+    let device_clone = device.clone();
     let sn = device.serial_number.clone();
 
     tokio::spawn(async move {
-        match trigger_connection_request(&client, &params).await {
-            Ok(status) => tracing::info!(sn = %sn, status, "Connection Request completed"),
-            Err(e) => tracing::warn!(sn = %sn, error = %e, "Connection Request failed"),
+        match trigger_connection_request_with_fallback(&state_clone, &device_clone, None).await {
+            (true, Some(status), None) => {
+                tracing::info!(sn = %sn, status, "Connection Request completed");
+            }
+            (true, status, Some(err)) => {
+                tracing::warn!(sn = %sn, status = ?status, error = %err, "Connection Request failed");
+            }
+            _ => {}
         }
     });
 
@@ -491,31 +535,9 @@ async fn execute_or_wait_task(
     let notify = state.cwmp_sessions.register_task_waiter(task.id);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
 
+    let cr_timeout = Duration::from_secs(state.config.conn_req_timeout_secs.min(wait.max(2)));
     let (cr_triggered, cr_status, mut cr_error) =
-        if let Some(mut params) = build_connection_request_params(state, device) {
-            params.timeout = Duration::from_secs(state.config.conn_req_timeout_secs.min(wait.max(2)));
-            match trigger_connection_request(&state.http_client, &params).await {
-                Ok(401) => {
-                    let settings = state.settings.get();
-                    let global_u = settings.conn_req_username.trim();
-                    let global_p = settings.conn_req_password.trim();
-                    if !global_u.is_empty() && global_u != params.username {
-                        params.username = global_u.to_string();
-                        params.password = global_p.to_string();
-                        match trigger_connection_request(&state.http_client, &params).await {
-                            Ok(s) => (true, Some(s), None),
-                            Err(e) => (true, None, Some(e.to_string())),
-                        }
-                    } else {
-                        (true, Some(401), None)
-                    }
-                }
-                Ok(s) => (true, Some(s), None),
-                Err(e) => (true, None, Some(e.to_string())),
-            }
-        } else {
-            (false, None, Some("Device has no ConnectionRequestURL".to_string()))
-        };
+        trigger_connection_request_with_fallback(state, device, Some(cr_timeout)).await;
 
     if cr_error.is_none() {
         if let Some(code) = cr_status {
