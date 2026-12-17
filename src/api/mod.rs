@@ -3,6 +3,7 @@ pub mod ai_chat;
 pub mod auth;
 pub mod cors;
 pub mod devices;
+pub mod presets;
 pub mod profiles;
 pub mod settings;
 
@@ -72,6 +73,21 @@ pub fn router() -> Router<AppState> {
                 .patch(profiles::update_profile)
                 .put(profiles::update_profile)
                 .delete(profiles::delete_profile),
+        )
+        .route(
+            "/api/v1/presets",
+            post(presets::create_preset).get(presets::list_presets),
+        )
+        .route(
+            "/api/v1/presets/{id}",
+            get(presets::get_preset)
+                .patch(presets::update_preset)
+                .put(presets::update_preset)
+                .delete(presets::delete_preset),
+        )
+        .route(
+            "/api/v1/presets/{id}/reset-runs",
+            post(presets::reset_preset_runs),
         )
         .route("/api/v1/ai/models", get(ai::list_ai_models))
         .route("/api/v1/ai/suggest-profile", post(ai::suggest_profile))

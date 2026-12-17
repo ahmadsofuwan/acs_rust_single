@@ -529,6 +529,7 @@ mod tests {
     use crate::config::Config;
     use crate::cwmp::CwmpSessionStore;
     use crate::db;
+    use crate::presets::PresetStore;
     use crate::profiles::ProfileStore;
     use crate::settings::SettingsStore;
 
@@ -649,6 +650,7 @@ mod tests {
                 buffer: Arc::new(InformWriteBuffer::new()),
                 cwmp_sessions: Arc::new(CwmpSessionStore::new()),
                 profiles: Arc::new(ProfileStore::new()),
+                presets: Arc::new(PresetStore::new()),
                 http_client: reqwest::Client::new(),
                 ai_models_cache: Arc::new(OpenRouterModelCache::new()),
                 ai_http_client: reqwest::Client::new(),

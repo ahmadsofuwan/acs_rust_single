@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=5">
-  <script defer src="app.js?v=9"></script>
+  <link rel="stylesheet" href="styles.css?v=6">
+  <script defer src="app.js?v=10"></script>
 </head>
 <body>
   <!-- Connection / Login View -->
@@ -100,6 +100,12 @@
             <path d="M6 12h.01"/><path d="M10 12h.01"/><path d="M14 12h4"/>
           </svg>
           <span>Perangkat ONT</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="presets" id="nav-presets">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+          <span>Presets (Auto-Setup)</span>
         </button>
         <button type="button" class="nav-item" data-nav="profiles" id="nav-profiles">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -258,6 +264,7 @@
               <div class="field">
                 <label for="setting-inform-interval">Periodic Inform Interval (detik, min 10)</label>
                 <input id="setting-inform-interval" type="number" min="10" value="300" required>
+                <span class="muted-note" style="margin:2px 0 0;">Jika diubah, preset dengan placeholder <code>{inform_interval}</code> otomatis diterapkan ulang ke ONT.</span>
               </div>
               <label class="checkbox-row">
                 <input id="setting-auth-enabled" type="checkbox">
@@ -273,11 +280,50 @@
                   <input id="setting-cwmp-pass" type="password" placeholder="Kosongkan jika tidak diubah">
                 </div>
               </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="setting-connreq-user">Connection Request Username</label>
+                  <input id="setting-connreq-user" type="text" placeholder="Mis. bbn">
+                </div>
+                <div class="field">
+                  <label for="setting-connreq-pass">Connection Request Password</label>
+                  <input id="setting-connreq-pass" type="password" placeholder="Kosongkan jika tidak diubah">
+                </div>
+              </div>
+              <label class="checkbox-row">
+                <input id="setting-connreq-clear" type="checkbox">
+                <span>Hapus kredensial Connection Request (kosongkan)</span>
+              </label>
               <div class="row-between">
                 <span id="setting-updated-at" class="muted-note" style="margin:0"></span>
                 <button type="submit" class="btn btn-primary btn-sm">Simpan Pengaturan</button>
               </div>
             </form>
+          </div>
+        </section>
+
+        <!-- Presets View -->
+        <section id="section-presets" class="view-section" hidden>
+          <div class="toolbar">
+            <p class="toolbar-note">Aturan auto-provisioning saat ONT pertama hidup (<code>0 BOOTSTRAP</code> / <code>1 BOOT</code>) maupun setiap Inform (<code>2 PERIODIC</code>).</p>
+            <button type="button" id="btn-new-preset" class="btn btn-primary btn-sm">+ Tambah Preset</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="num">Prioritas</th>
+                  <th>Nama Preset</th>
+                  <th>Trigger Event</th>
+                  <th>Filter</th>
+                  <th>Frekuensi</th>
+                  <th>Aksi &amp; Statistik</th>
+                  <th>Status</th>
+                  <th class="act">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-presets"></tbody>
+            </table>
           </div>
         </section>
 
@@ -471,6 +517,148 @@
       </div>
     </div>
   </aside>
+
+  <!-- Dialog: Preset Create/Edit -->
+  <dialog id="dialog-preset" class="modal modal-lg">
+    <form id="form-preset" class="modal-box" method="dialog">
+      <div class="modal-head">
+        <h3 id="dialog-preset-title">Tambah Preset Auto-Setup</h3>
+        <button type="button" class="icon-btn" data-close-dialog="dialog-preset" aria-label="Tutup"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div class="modal-body stack-sm">
+        <input type="hidden" id="preset-id">
+        <div class="grid-3">
+          <div class="field">
+            <label for="preset-name">Nama Preset</label>
+            <input id="preset-name" type="text" required placeholder="Mis. User & Admin ZTE">
+          </div>
+          <div class="field">
+            <label for="preset-priority">Prioritas (lebih besar duluan)</label>
+            <input id="preset-priority" type="number" value="100">
+          </div>
+          <div class="field">
+            <label for="preset-dm">Data Model</label>
+            <select id="preset-dm">
+              <option value="ANY">ANY (TR-098 &amp; TR-181)</option>
+              <option value="TR-098">TR-098 (InternetGatewayDevice)</option>
+              <option value="TR-181">TR-181 (Device)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="preset-desc">Deskripsi (opsional)</label>
+          <input id="preset-desc" type="text" placeholder="Catatan singkat fungsi preset ini">
+        </div>
+
+        <div class="field">
+          <label>Trigger Event (kapan preset dijalankan)</label>
+          <div class="event-check-grid">
+            <label class="checkbox-row"><input type="checkbox" name="preset-ev" value="ON_NEW"><span>ON_NEW (Baru dikenal)</span></label>
+            <label class="checkbox-row"><input type="checkbox" name="preset-ev" value="0 BOOTSTRAP"><span>0 BOOTSTRAP (Pertama/Reset)</span></label>
+            <label class="checkbox-row"><input type="checkbox" name="preset-ev" value="1 BOOT"><span>1 BOOT (Modem hidup/reboot)</span></label>
+            <label class="checkbox-row"><input type="checkbox" name="preset-ev" value="2 PERIODIC"><span>2 PERIODIC (Inform berkala)</span></label>
+            <label class="checkbox-row"><input type="checkbox" name="preset-ev" value="4 VALUE CHANGE"><span>4 VALUE CHANGE</span></label>
+            <label class="checkbox-row"><input type="checkbox" name="preset-ev" value="6 CONNECTION REQUEST"><span>6 CONNECTION REQUEST</span></label>
+            <label class="checkbox-row"><input type="checkbox" name="preset-ev" value="7 TRANSFER COMPLETE"><span>7 TRANSFER COMPLETE</span></label>
+            <label class="checkbox-row"><input type="checkbox" name="preset-ev" value="*"><span>* (Semua Event)</span></label>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="preset-freq-mode">Frekuensi Eksekusi per ONT</label>
+            <select id="preset-freq-mode">
+              <option value="cooldown">Interval Cooldown (detik)</option>
+              <option value="every">Setiap Trigger (0 dtk)</option>
+              <option value="once">Sekali per ONT (-1)</option>
+            </select>
+          </div>
+          <div class="field" id="preset-cooldown-wrap">
+            <label for="preset-cooldown">Cooldown (detik)</label>
+            <input id="preset-cooldown" type="number" min="1" value="86400">
+            <div class="chip-row" style="margin-top:4px;">
+              <button type="button" class="chip" data-cd="300">5 mnt</button>
+              <button type="button" class="chip" data-cd="3600">1 jam</button>
+              <button type="button" class="chip" data-cd="86400">24 jam</button>
+            </div>
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="preset-force-bootstrap" type="checkbox" checked>
+          <span>Tetap paksa jalankan saat <code>0 BOOTSTRAP</code> / <code>1 BOOT</code> meski masih dalam masa cooldown</span>
+        </label>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="preset-inc-mfg">Include Manufacturer (koma, opsional)</label>
+            <input id="preset-inc-mfg" type="text" placeholder="Mis. ZTE, Fiberhome">
+          </div>
+          <div class="field">
+            <label for="preset-exc-mfg">Exclude Manufacturer (koma, opsional)</label>
+            <input id="preset-exc-mfg" type="text" placeholder="Mis. ZIONCOM, RAISECOM, Huawei">
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="preset-inc-pc">Include ProductClass (koma, opsional)</label>
+            <input id="preset-inc-pc" type="text" placeholder="Mis. F609, F670L">
+          </div>
+          <div class="field">
+            <label for="preset-exc-pc">Exclude ProductClass (koma, opsional)</label>
+            <input id="preset-exc-pc" type="text" placeholder="Mis. HG8245H">
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="preset-inc-oui">Include OUI (koma, opsional)</label>
+            <input id="preset-inc-oui" type="text" placeholder="Mis. 001E73">
+          </div>
+          <div class="field">
+            <label for="preset-exc-oui">Exclude OUI (koma, opsional)</label>
+            <input id="preset-exc-oui" type="text" placeholder="Mis. 00259E">
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="preset-do-refresh" type="checkbox">
+          <span>Jalankan <code>REFRESH</code> (GetParameterValues sesuai Device Profile)</span>
+        </label>
+        <div class="field" id="preset-refresh-paths-wrap" hidden>
+          <label for="preset-refresh-paths">Custom Refresh Paths (opsional, 1 per baris; kosong = pakai Device Profile)</label>
+          <textarea id="preset-refresh-paths" rows="2" class="mono"></textarea>
+        </div>
+
+        <div class="preset-section-head">
+          <span class="strip-label">Aksi SET_PARAMS (SetParameterValues)</span>
+          <div class="chip-row">
+            <button type="button" class="chip" data-preset-tpl="inform">+ Inform Interval</button>
+            <button type="button" class="chip" data-preset-tpl="connreq">+ ConnReq Auth</button>
+            <button type="button" class="chip" data-preset-tpl="zte_useradmin">+ User/Admin ZTE</button>
+            <button type="button" class="chip" data-preset-tpl="huawei_useradmin">+ User/Admin Huawei</button>
+          </div>
+        </div>
+        <div id="preset-params-rows" class="stack-sm"></div>
+        <div class="row-between">
+          <button type="button" id="btn-add-preset-param" class="btn btn-secondary btn-sm">+ Tambah Parameter</button>
+          <span class="muted-note" style="margin:0;">Placeholder: <code>{root}</code>, <code>{inform_interval}</code>, <code>{conn_req_username}</code>, <code>{conn_req_password}</code>, <code>{serial_number}</code></span>
+        </div>
+
+        <div id="preset-errors-wrap" class="preset-error-box" hidden>
+          <strong class="text-danger">Sample Error Terakhir:</strong>
+          <ul id="preset-errors-list"></ul>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="preset-active" type="checkbox" checked>
+          <span>Preset Aktif</span>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-dialog="dialog-preset">Batal</button>
+        <button type="submit" class="btn btn-primary">Simpan Preset</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Dialog: Profile Create/Edit -->
   <dialog id="dialog-profile" class="modal modal-lg">

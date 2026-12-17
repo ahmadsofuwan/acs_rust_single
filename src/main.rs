@@ -4,6 +4,7 @@ mod config;
 mod cwmp;
 mod db;
 mod error;
+mod presets;
 mod profiles;
 mod settings;
 mod state;
@@ -19,6 +20,7 @@ use crate::api::ai::OpenRouterModelCache;
 use crate::buffer::InformWriteBuffer;
 use crate::config::Config;
 use crate::cwmp::CwmpSessionStore;
+use crate::presets::PresetStore;
 use crate::profiles::ProfileStore;
 use crate::settings::SettingsStore;
 use crate::state::AppState;
@@ -52,6 +54,13 @@ async fn main() {
         .load_from_db(&pool)
         .await
         .expect("Failed to load device profiles into memory");
+
+    let presets = Arc::new(PresetStore::new());
+    presets
+        .load_from_db(&pool)
+        .await
+        .expect("Failed to load provisioning presets into memory");
+    let _preset_reaper_handle = presets.clone().spawn_reaper();
 
     let buffer = Arc::new(InformWriteBuffer::new());
     let known_count = buffer
@@ -142,6 +151,7 @@ async fn main() {
         buffer: buffer.clone(),
         cwmp_sessions,
         profiles,
+        presets,
         http_client,
         ai_models_cache: Arc::new(OpenRouterModelCache::new()),
         ai_http_client,

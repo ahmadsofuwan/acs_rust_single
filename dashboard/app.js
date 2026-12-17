@@ -23,6 +23,7 @@
     devices: [],
     pageOffset: 0,
     pageLimit: 100,
+    presets: [],
     profiles: [],
     aiModels: [],
     aiDefaultModel: "",
@@ -160,12 +161,14 @@
       el.classList.toggle("is-active", el.dataset.nav === nav);
     });
     $("section-devices").hidden = nav !== "devices";
+    $("section-presets").hidden = nav !== "presets";
     $("section-profiles").hidden = nav !== "profiles";
     $("section-ai-chat").hidden = nav !== "ai-chat";
     $("section-settings").hidden = nav !== "settings";
 
     const titles = {
       devices: "Perangkat ONT",
+      presets: "Presets (Auto-Setup)",
       profiles: "Device Profiles",
       "ai-chat": "AI Assistant (OpenRouter)",
       settings: "Pengaturan ACS",
@@ -178,6 +181,7 @@
   async function refreshCurrentView() {
     try {
       if (state.activeNav === "devices") await loadDevices();
+      else if (state.activeNav === "presets") await loadPresets();
       else if (state.activeNav === "profiles") await loadProfiles();
       else if (state.activeNav === "ai-chat") await loadChatModels(false);
       else if (state.activeNav === "settings") await loadSettings();
@@ -420,6 +424,164 @@
     } catch (err) {
       list.innerHTML = `<div class="alert-error">${escapeHtml(err.message)}</div>`;
     }
+  }
+
+  // --- Presets ---
+  function formatCooldown(cd) {
+    if (cd < 0) return "Sekali/ONT";
+    if (cd === 0) return "Setiap trigger";
+    if (cd % 86400 === 0) return `${cd / 86400} hari`;
+    if (cd % 3600 === 0) return `${cd / 3600} jam`;
+    if (cd % 60 === 0) return `${cd / 60} mnt`;
+    return `${cd} dtk`;
+  }
+
+  function summarizeFilter(f) {
+    if (!f) return "Semua ONT";
+    const parts = [];
+    if (f.data_model && f.data_model !== "ANY") parts.push(f.data_model);
+    if (f.include_manufacturers?.length) parts.push(`+${f.include_manufacturers.join(",")}`);
+    if (f.exclude_manufacturers?.length) parts.push(`-${f.exclude_manufacturers.join(",")}`);
+    if (f.include_product_classes?.length) parts.push(`PC:+${f.include_product_classes.join(",")}`);
+    if (f.exclude_product_classes?.length) parts.push(`PC:-${f.exclude_product_classes.join(",")}`);
+    if (f.include_ouis?.length) parts.push(`OUI:+${f.include_ouis.join(",")}`);
+    if (f.exclude_ouis?.length) parts.push(`OUI:-${f.exclude_ouis.join(",")}`);
+    return parts.length ? parts.join(" • ") : "Semua ONT";
+  }
+
+  async function loadPresets() {
+    state.presets = (await apiFetch("/api/v1/presets")) || [];
+    const tbody = $("tbody-presets");
+    if (!state.presets.length) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">Belum ada preset auto-provisioning.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = state.presets
+      .map((p) => {
+        const eventsHtml = (p.events || [])
+          .map((ev) => `<span class="badge">${escapeHtml(ev)}</span>`)
+          .join("");
+        const actionSummary = (p.actions || [])
+          .map((a) => (a.type === "REFRESH" ? "REFRESH" : `SET_PARAMS (${(a.parameters || []).length})`))
+          .join(" + ");
+        const st = p.stats || {};
+        const okCount = st.applied_count ?? 0;
+        const failCount = st.failed_count ?? 0;
+        return `<tr>
+          <td class="num mono">${p.priority}</td>
+          <td>
+            <strong>${escapeHtml(p.name)}</strong>
+            ${p.description ? `<div class="text-muted" style="font-size:12px">${escapeHtml(p.description)}</div>` : ""}
+          </td>
+          <td><div class="badge-group">${eventsHtml}</div></td>
+          <td class="mono" style="font-size:12px">${escapeHtml(summarizeFilter(p.match_filter))}</td>
+          <td class="mono">${escapeHtml(formatCooldown(p.cooldown_secs))}</td>
+          <td>
+            <div class="mono" style="font-size:12px">${escapeHtml(actionSummary || "-")}</div>
+            <div class="preset-stat-line mono">OK: <span class="text-ok">${okCount}</span> • Fail: <span class="${failCount > 0 ? "text-danger" : ""}">${failCount}</span></div>
+          </td>
+          <td>
+            <button type="button" class="badge ${p.is_active ? "badge-ok" : ""}" data-toggle-preset="${p.id}" title="Klik untuk aktif/nonaktifkan">${p.is_active ? "Aktif" : "Nonaktif"}</button>
+          </td>
+          <td class="act"><div class="row-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-edit-preset="${p.id}">Edit</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-reset-preset="${p.id}" title="Reset cooldown agar langsung jalan lagi">Reset</button>
+            <button type="button" class="btn btn-danger-outline btn-sm" data-del-preset="${p.id}">Hapus</button>
+          </div></td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  function addPresetParamRow(name = "", value = "", type = "xsd:string", skipIfEmpty = false) {
+    const row = document.createElement("div");
+    row.className = "preset-param-row";
+    row.innerHTML = `
+      <input type="text" class="mono pp-name" placeholder="Parameter Path (bisa pakai {root})" value="${escapeHtml(name)}">
+      <input type="text" class="mono pp-val" placeholder="Value (bisa pakai {inform_interval})" value="${escapeHtml(value)}">
+      <select class="pp-type">
+        <option value="xsd:string" ${type === "xsd:string" ? "selected" : ""}>string</option>
+        <option value="xsd:unsignedInt" ${type === "xsd:unsignedInt" ? "selected" : ""}>unsignedInt</option>
+        <option value="xsd:int" ${type === "xsd:int" ? "selected" : ""}>int</option>
+        <option value="xsd:boolean" ${type === "xsd:boolean" ? "selected" : ""}>boolean</option>
+      </select>
+      <label class="preset-skip-label"><input type="checkbox" class="pp-skip" ${skipIfEmpty ? "checked" : ""}><span>Skip kosong</span></label>
+      <button type="button" class="icon-btn pp-del" aria-label="Hapus parameter"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+    `;
+    row.querySelector(".pp-del").addEventListener("click", () => row.remove());
+    $("preset-params-rows").appendChild(row);
+  }
+
+  function csvToArr(val) {
+    return val.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+
+  function syncPresetFreqUi() {
+    const mode = $("preset-freq-mode").value;
+    $("preset-cooldown-wrap").hidden = mode !== "cooldown";
+  }
+
+  function openPresetDialog(preset = null) {
+    $("dialog-preset-title").textContent = preset ? `Edit Preset #${preset.id}` : "Tambah Preset Auto-Setup";
+    $("preset-id").value = preset ? String(preset.id) : "";
+    $("preset-name").value = preset ? preset.name : "";
+    $("preset-priority").value = preset ? String(preset.priority) : "100";
+    $("preset-desc").value = preset ? (preset.description || "") : "";
+
+    const mf = (preset && preset.match_filter) || {};
+    $("preset-dm").value = mf.data_model || "ANY";
+    $("preset-inc-mfg").value = (mf.include_manufacturers || []).join(", ");
+    $("preset-exc-mfg").value = (mf.exclude_manufacturers || []).join(", ");
+    $("preset-inc-pc").value = (mf.include_product_classes || []).join(", ");
+    $("preset-exc-pc").value = (mf.exclude_product_classes || []).join(", ");
+    $("preset-inc-oui").value = (mf.include_ouis || []).join(", ");
+    $("preset-exc-oui").value = (mf.exclude_ouis || []).join(", ");
+
+    const evSet = new Set(preset ? (preset.events || []) : ["ON_NEW", "0 BOOTSTRAP", "1 BOOT"]);
+    document.querySelectorAll('input[name="preset-ev"]').forEach((cb) => {
+      cb.checked = evSet.has(cb.value);
+    });
+
+    const cd = preset ? Number(preset.cooldown_secs ?? 0) : 86400;
+    if (cd < 0) {
+      $("preset-freq-mode").value = "once";
+      $("preset-cooldown").value = "86400";
+    } else if (cd === 0) {
+      $("preset-freq-mode").value = "every";
+      $("preset-cooldown").value = "86400";
+    } else {
+      $("preset-freq-mode").value = "cooldown";
+      $("preset-cooldown").value = String(cd);
+    }
+    syncPresetFreqUi();
+    $("preset-force-bootstrap").checked = preset ? Boolean(preset.force_on_bootstrap) : true;
+
+    const actions = (preset && preset.actions) || [];
+    const refreshAct = actions.find((a) => a.type === "REFRESH");
+    $("preset-do-refresh").checked = Boolean(refreshAct);
+    $("preset-refresh-paths").value = refreshAct ? (refreshAct.parameters || []).join("\n") : "";
+    $("preset-refresh-paths-wrap").hidden = !refreshAct;
+
+    const rowsBox = $("preset-params-rows");
+    rowsBox.innerHTML = "";
+    const setAct = actions.find((a) => a.type === "SET_PARAMS");
+    if (setAct && Array.isArray(setAct.parameters)) {
+      setAct.parameters.forEach((p) => addPresetParamRow(p.name, p.value, p.type || "xsd:string", Boolean(p.skip_if_empty)));
+    }
+
+    const errs = (preset && preset.stats && preset.stats.recent_errors) || [];
+    if (errs.length) {
+      $("preset-errors-wrap").hidden = false;
+      $("preset-errors-list").innerHTML = errs
+        .map((e) => `<li class="mono">${escapeHtml(e.serial_number)} (${escapeHtml([e.manufacturer, e.product_class].filter(Boolean).join(" ") || "-")}): ${escapeHtml(e.error)}</li>`)
+        .join("");
+    } else {
+      $("preset-errors-wrap").hidden = true;
+      $("preset-errors-list").innerHTML = "";
+    }
+
+    $("preset-active").checked = preset ? Boolean(preset.is_active) : true;
+    $("dialog-preset").showModal();
   }
 
   // --- Profiles ---
@@ -840,6 +1002,12 @@
       ? "Tersimpan (kosongkan jika tidak diubah)"
       : "Masukkan password CWMP";
     $("setting-auth-fields").hidden = !s.cwmp_auth_enabled;
+    $("setting-connreq-user").value = s.conn_req_username || "";
+    $("setting-connreq-pass").value = "";
+    $("setting-connreq-pass").placeholder = s.conn_req_password_set
+      ? "Tersimpan (kosongkan jika tidak diubah)"
+      : "Masukkan password Connection Request";
+    $("setting-connreq-clear").checked = false;
     $("setting-updated-at").textContent = s.updated_at
       ? `Diperbarui: ${new Date(s.updated_at).toLocaleString("id-ID")}`
       : "";
@@ -1091,13 +1259,167 @@
         inform_interval: Number($("setting-inform-interval").value || 300),
         cwmp_auth_enabled: $("setting-auth-enabled").checked,
         cwmp_username: $("setting-cwmp-user").value.trim(),
+        conn_req_username: $("setting-connreq-user").value.trim(),
+        clear_conn_req_auth: $("setting-connreq-clear").checked,
       };
       const pass = $("setting-cwmp-pass").value;
       if (pass) body.cwmp_password = pass;
+      const crPass = $("setting-connreq-pass").value;
+      if (crPass) body.conn_req_password = crPass;
       try {
         await apiFetch("/api/v1/settings", { method: "PUT", body: JSON.stringify(body) });
         toast("Pengaturan ACS disimpan", "ok");
         await loadSettings();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    // Presets
+    $("btn-new-preset").addEventListener("click", () => openPresetDialog(null));
+    $("preset-freq-mode").addEventListener("change", syncPresetFreqUi);
+    $("preset-do-refresh").addEventListener("change", (e) => {
+      $("preset-refresh-paths-wrap").hidden = !e.target.checked;
+    });
+    $("btn-add-preset-param").addEventListener("click", () => addPresetParamRow());
+    document.querySelectorAll("[data-cd]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("preset-freq-mode").value = "cooldown";
+        syncPresetFreqUi();
+        $("preset-cooldown").value = btn.dataset.cd;
+      });
+    });
+    document.querySelectorAll("[data-preset-tpl]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tpl = btn.dataset.presetTpl;
+        if (tpl === "inform") {
+          addPresetParamRow("{root}.ManagementServer.PeriodicInformEnable", "true", "xsd:boolean", false);
+          addPresetParamRow("{root}.ManagementServer.PeriodicInformInterval", "{inform_interval}", "xsd:unsignedInt", false);
+        } else if (tpl === "connreq") {
+          addPresetParamRow("{root}.ManagementServer.ConnectionRequestUsername", "{conn_req_username}", "xsd:string", true);
+          addPresetParamRow("{root}.ManagementServer.ConnectionRequestPassword", "{conn_req_password}", "xsd:string", true);
+        } else if (tpl === "zte_useradmin") {
+          addPresetParamRow("InternetGatewayDevice.X_ZTE-COM_UserInfo.UserName", "user", "xsd:string", false);
+          addPresetParamRow("InternetGatewayDevice.X_ZTE-COM_UserInfo.UserPassword", "user1234", "xsd:string", false);
+          addPresetParamRow("InternetGatewayDevice.X_ZTE-COM_UserInfo.AdminName", "admin", "xsd:string", false);
+          addPresetParamRow("InternetGatewayDevice.X_ZTE-COM_UserInfo.AdminPassword", "Telkomdso123", "xsd:string", false);
+        } else if (tpl === "huawei_useradmin") {
+          addPresetParamRow("InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.1.UserName", "user", "xsd:string", false);
+          addPresetParamRow("InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.1.Password", "user1234", "xsd:string", false);
+          addPresetParamRow("InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.UserName", "admin", "xsd:string", false);
+          addPresetParamRow("InternetGatewayDevice.UserInterface.X_HW_WebUserInfo.2.Password", "admin1234", "xsd:string", false);
+        }
+      });
+    });
+
+    $("tbody-presets").addEventListener("click", async (e) => {
+      const toggleBtn = e.target.closest("[data-toggle-preset]");
+      if (toggleBtn) {
+        const p = state.presets.find((x) => String(x.id) === toggleBtn.dataset.togglePreset);
+        if (p) {
+          try {
+            await apiFetch(`/api/v1/presets/${p.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ is_active: !p.is_active }),
+            });
+            toast(`Preset ${!p.is_active ? "diaktifkan" : "dinonaktifkan"}`, "ok");
+            await loadPresets();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        }
+      }
+      const editBtn = e.target.closest("[data-edit-preset]");
+      if (editBtn) {
+        const p = state.presets.find((x) => String(x.id) === editBtn.dataset.editPreset);
+        if (p) openPresetDialog(p);
+      }
+      const resetBtn = e.target.closest("[data-reset-preset]");
+      if (resetBtn) {
+        const id = resetBtn.dataset.resetPreset;
+        try {
+          await apiFetch(`/api/v1/presets/${id}/reset-runs`, { method: "POST", body: "{}" });
+          toast("Cooldown preset direset; akan dijalankan ulang pada Inform berikutnya", "ok");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      }
+      const delBtn = e.target.closest("[data-del-preset]");
+      if (delBtn) {
+        const p = state.presets.find((x) => String(x.id) === delBtn.dataset.delPreset);
+        if (p) {
+          openConfirm("Hapus Preset", `Hapus preset "${p.name}"?`, async () => {
+            await apiFetch(`/api/v1/presets/${p.id}`, { method: "DELETE" });
+            toast("Preset dihapus", "ok");
+            await loadPresets();
+          });
+        }
+      }
+    });
+
+    $("form-preset").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const id = $("preset-id").value;
+      const events = Array.from(document.querySelectorAll('input[name="preset-ev"]:checked')).map((c) => c.value);
+      if (!events.length) {
+        toast("Pilih minimal 1 trigger event", "error");
+        return;
+      }
+
+      const parameters = Array.from($("preset-params-rows").querySelectorAll(".preset-param-row"))
+        .map((r) => ({
+          name: r.querySelector(".pp-name").value.trim(),
+          value: r.querySelector(".pp-val").value,
+          type: r.querySelector(".pp-type").value,
+          skip_if_empty: r.querySelector(".pp-skip").checked,
+        }))
+        .filter((p) => p.name);
+
+      const actions = [];
+      if (parameters.length) {
+        actions.push({ type: "SET_PARAMS", parameters });
+      }
+      if ($("preset-do-refresh").checked) {
+        actions.push({ type: "REFRESH", parameters: linesToArr($("preset-refresh-paths").value) });
+      }
+      if (!actions.length) {
+        toast("Tambahkan minimal 1 parameter SET_PARAMS atau centang REFRESH", "error");
+        return;
+      }
+
+      const mode = $("preset-freq-mode").value;
+      const cooldown_secs = mode === "once" ? -1 : mode === "every" ? 0 : Math.max(1, Number($("preset-cooldown").value || 86400));
+
+      const body = {
+        name: $("preset-name").value.trim(),
+        description: $("preset-desc").value.trim(),
+        priority: Number($("preset-priority").value || 100),
+        is_active: $("preset-active").checked,
+        events,
+        cooldown_secs,
+        force_on_bootstrap: $("preset-force-bootstrap").checked,
+        match_filter: {
+          data_model: $("preset-dm").value,
+          include_manufacturers: csvToArr($("preset-inc-mfg").value),
+          exclude_manufacturers: csvToArr($("preset-exc-mfg").value),
+          include_product_classes: csvToArr($("preset-inc-pc").value),
+          exclude_product_classes: csvToArr($("preset-exc-pc").value),
+          include_ouis: csvToArr($("preset-inc-oui").value),
+          exclude_ouis: csvToArr($("preset-exc-oui").value),
+        },
+        actions,
+      };
+
+      try {
+        if (id) {
+          await apiFetch(`/api/v1/presets/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+          toast("Preset diperbarui", "ok");
+        } else {
+          await apiFetch("/api/v1/presets", { method: "POST", body: JSON.stringify(body) });
+          toast("Preset dibuat", "ok");
+        }
+        $("dialog-preset").close();
+        await loadPresets();
       } catch (err) {
         toast(err.message, "error");
       }

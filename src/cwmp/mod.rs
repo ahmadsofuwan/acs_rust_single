@@ -3,6 +3,7 @@ pub mod conn_req;
 pub mod handler;
 pub mod parser;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,7 @@ use dashmap::DashMap;
 use uuid::Uuid;
 
 use crate::cwmp::parser::DataModel;
+use crate::presets::PlannedPresetRpc;
 
 #[derive(Debug, Clone)]
 pub struct WifiTaskContext {
@@ -23,8 +25,11 @@ pub struct WifiTaskContext {
 
 #[derive(Debug, Clone)]
 pub enum ActiveRpc {
-    LockInformInterval,
-    InitialRefresh,
+    PresetAction {
+        preset_id: i64,
+        preset_name: String,
+        mark_preset_done: bool,
+    },
     Task {
         task_id: i64,
         wifi_ctx: Option<WifiTaskContext>,
@@ -39,8 +44,7 @@ pub struct CwmpSession {
     pub product_class: Option<String>,
     pub cwmp_ns: String,
     pub data_model: DataModel,
-    pub needs_inform_interval_lock: bool,
-    pub needs_initial_refresh: bool,
+    pub pending_presets: VecDeque<PlannedPresetRpc>,
     pub active_rpc: Option<ActiveRpc>,
     pub last_activity: Instant,
 }

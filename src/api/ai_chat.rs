@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use crate::api::auth::ApiAuth;
 use crate::api::devices::{sanitize_device_for_api, spawn_connection_request};
+use crate::api::presets::{create_preset, list_presets, update_preset, CreatePresetRequest, UpdatePresetRequest};
 use crate::db::{self, Device};
 use crate::error::AppError;
 use crate::profiles::{DeviceProfile, DeviceProfileRow, ProfileParamMap};
@@ -206,6 +207,59 @@ pub fn tool_definitions() -> Value {
                     "required": ["serial_number", "parameters"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_presets",
+                "description": "Daftar semua provisioning_presets (auto-setup saat Inform/Bootstrap/Boot) beserta statistik eksekusi dan sample error.",
+                "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "create_preset",
+                "description": "Buat provisioning_preset baru (auto-provisioning saat Inform/Bootstrap/Boot) dan langsung aktifkan di cache RAM.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "description": { "type": "string" },
+                        "priority": { "type": "integer" },
+                        "is_active": { "type": "boolean" },
+                        "events": { "type": "array", "items": { "type": "string" } },
+                        "match_filter": { "type": "object" },
+                        "cooldown_secs": { "type": "integer" },
+                        "force_on_bootstrap": { "type": "boolean" },
+                        "actions": { "type": "array", "items": { "type": "object" } }
+                    },
+                    "required": ["name", "events", "actions"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "update_preset",
+                "description": "Perbarui provisioning_preset yang sudah ada berdasarkan id.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "integer" },
+                        "name": { "type": "string" },
+                        "description": { "type": "string" },
+                        "priority": { "type": "integer" },
+                        "is_active": { "type": "boolean" },
+                        "events": { "type": "array", "items": { "type": "string" } },
+                        "match_filter": { "type": "object" },
+                        "cooldown_secs": { "type": "integer" },
+                        "force_on_bootstrap": { "type": "boolean" },
+                        "actions": { "type": "array", "items": { "type": "object" } }
+                    },
+                    "required": ["id"]
+                }
+            }
         }
     ])
 }
@@ -247,8 +301,8 @@ pub async fn ai_chat(
 
     let system_prompt = "Kamu adalah AI Assistant untuk server ACS TR-069 (CWMP) single-tenant `acs-rust`.\n\
 Kamu memiliki akses langsung ke data live dan fungsi operasional melalui tools:\n\
-- Gunakan tools (`get_system_stats`, `list_devices`, `get_device_detail`, `list_device_tasks`, `list_profiles`) untuk memeriksa data nyata sebelum menjawab.\n\
-- Untuk mengonfigurasi modem/ONT baru: periksa detail ONT (`get_device_detail`), jalankan `discover_device` jika belum ada discovery tree, lalu buat/update profil via `create_profile` atau `update_profile`.\n\
+- Gunakan tools (`get_system_stats`, `list_devices`, `get_device_detail`, `list_device_tasks`, `list_profiles`, `list_presets`) untuk memeriksa data nyata sebelum menjawab.\n\
+- Untuk mengonfigurasi modem/ONT baru: periksa detail ONT (`get_device_detail`), jalankan `discover_device` jika belum ada discovery tree, lalu buat/update profil via `create_profile`/`update_profile` atau buat/update auto-provisioning preset via `create_preset`/`update_preset`.\n\
 - JANGAN pernah mengarang angka, serial number, atau status database. Jawab ringkas, akurat, dan dalam Bahasa Indonesia.";
 
     let mut messages: Vec<Value> = Vec::with_capacity(req.messages.len() + 1);
@@ -735,6 +789,42 @@ async fn run_tool_inner(
                 json!({ "task_id": task.id, "status": task.status, "connection_request_triggered": triggered }),
             ))
         }
+        "list_presets" => {
+            let res = list_presets(ApiAuth, State(state.clone())).await?;
+            let count = res.0.len();
+            Ok((
+                format!("{count} provisioning presets ditemukan"),
+                serde_json::to_value(res.0).unwrap_or(Value::Null),
+            ))
+        }
+        "create_preset" => {
+            let req: CreatePresetRequest = serde_json::from_value(args)
+                .map_err(|e| AppError::BadRequest(format!("Argumen create_preset tidak valid: {e}")))?;
+            let (_, res) = create_preset(ApiAuth, State(state.clone()), Json(req)).await?;
+            Ok((
+                format!("Preset '{}' (#{}) dibuat", res.0.preset.name, res.0.preset.id),
+                serde_json::to_value(res.0).unwrap_or(Value::Null),
+            ))
+        }
+        "update_preset" => {
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| AppError::BadRequest("id wajib diisi".to_string()))?;
+            let req: UpdatePresetRequest = serde_json::from_value(args)
+                .map_err(|e| AppError::BadRequest(format!("Argumen update_preset tidak valid: {e}")))?;
+            let res = update_preset(
+                ApiAuth,
+                State(state.clone()),
+                axum::extract::Path(id),
+                Json(req),
+            )
+            .await?;
+            Ok((
+                format!("Preset #{} diperbarui", res.0.preset.id),
+                serde_json::to_value(res.0).unwrap_or(Value::Null),
+            ))
+        }
         other => Err(AppError::BadRequest(format!("Unknown tool: {other}"))),
     }
 }
@@ -794,6 +884,7 @@ mod tests {
     use crate::buffer::InformWriteBuffer;
     use crate::config::Config;
     use crate::cwmp::CwmpSessionStore;
+    use crate::presets::PresetStore;
     use crate::profiles::ProfileStore;
     use crate::settings::SettingsStore;
 
@@ -801,7 +892,7 @@ mod tests {
     fn tool_definitions_are_valid_openai_schemas() {
         let tools = tool_definitions();
         let arr = tools.as_array().expect("tools must be array");
-        assert_eq!(arr.len(), 10);
+        assert_eq!(arr.len(), 13);
         for t in arr {
             assert_eq!(t.get("type").and_then(|v| v.as_str()), Some("function"));
             assert!(t.get("function").and_then(|f| f.get("name")).is_some());
@@ -892,6 +983,7 @@ mod tests {
             buffer: Arc::new(InformWriteBuffer::new()),
             cwmp_sessions: Arc::new(CwmpSessionStore::new()),
             profiles: Arc::new(ProfileStore::new()),
+            presets: Arc::new(PresetStore::new()),
             http_client: reqwest::Client::new(),
             ai_models_cache: Arc::new(OpenRouterModelCache::new()),
             ai_http_client: reqwest::Client::new(),

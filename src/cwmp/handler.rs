@@ -23,6 +23,7 @@ use crate::cwmp::parser::{
 };
 use crate::cwmp::{ActiveRpc, CwmpSession, WifiTaskContext};
 use crate::db;
+use crate::presets::PlannedPresetRpc;
 use crate::settings::AcsSettings;
 use crate::state::AppState;
 
@@ -150,7 +151,10 @@ async fn handle_soap_message(
             });
 
             let token = Uuid::new_v4().simple().to_string();
-            let needs_lock = is_new || inform.has_event("0 BOOTSTRAP");
+            let pending_presets =
+                state
+                    .presets
+                    .plan_session_actions(&inform, is_new, settings, &state.config);
 
             state.cwmp_sessions.insert(
                 token.clone(),
@@ -161,8 +165,7 @@ async fn handle_soap_message(
                     product_class: inform.product_class,
                     cwmp_ns: envelope.cwmp_ns.clone(),
                     data_model: inform.telemetry.data_model,
-                    needs_inform_interval_lock: needs_lock,
-                    needs_initial_refresh: needs_lock,
+                    pending_presets,
                     active_rpc: None,
                     last_activity: Instant::now(),
                 },
@@ -238,6 +241,17 @@ async fn handle_soap_message(
                     if let Err(e) = db::complete_task(&state.db, task_id).await {
                         tracing::error!(task_id, error = %e, "Failed to mark task DONE");
                     }
+                } else if let Some(ActiveRpc::PresetAction {
+                    preset_id,
+                    mark_preset_done,
+                    ..
+                }) = active_task
+                {
+                    if mark_preset_done {
+                        if let Some(serial_number) = sn {
+                            state.presets.record_success(&serial_number, preset_id);
+                        }
+                    }
                 }
                 return dispatch_next_action(state, settings, token, envelope.cwmp_id.as_deref()).await;
             }
@@ -302,6 +316,19 @@ async fn handle_soap_message(
                 telemetry
                     .extra_params
                     .insert("last_gpv".to_string(), raw_val.clone());
+
+                if let Some(serial_number) = sn.as_deref() {
+                    if let Some(ActiveRpc::PresetAction {
+                        preset_id,
+                        mark_preset_done,
+                        ..
+                    }) = &active_task
+                    {
+                        if *mark_preset_done {
+                            state.presets.record_success(serial_number, *preset_id);
+                        }
+                    }
+                }
 
                 if let Some(serial_number) = sn {
                     state.buffer.record(BufferedDeviceUpdate {
@@ -381,12 +408,19 @@ async fn handle_soap_message(
         }
         CwmpBody::Fault(fault) => {
             if let Some(token) = session_cookie {
-                let (active_task, cwmp_ns) = if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
-                    sess.last_activity = Instant::now();
-                    (sess.active_rpc.take(), sess.cwmp_ns.clone())
-                } else {
-                    (None, envelope.cwmp_ns.clone())
-                };
+                let (sn, mfg, pc, active_task, cwmp_ns) =
+                    if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
+                        sess.last_activity = Instant::now();
+                        (
+                            Some(sess.serial_number.clone()),
+                            sess.manufacturer.clone(),
+                            sess.product_class.clone(),
+                            sess.active_rpc.take(),
+                            sess.cwmp_ns.clone(),
+                        )
+                    } else {
+                        (None, None, None, None, envelope.cwmp_ns.clone())
+                    };
 
                 if let Some(ActiveRpc::Task {
                     task_id,
@@ -443,6 +477,35 @@ async fn handle_soap_message(
                     if let Err(e) = db::fail_task(&state.db, task_id, &fault.summary()).await {
                         tracing::error!(task_id, error = %e, "Failed to mark task FAILED");
                     }
+                } else if let Some(ActiveRpc::PresetAction {
+                    preset_id,
+                    preset_name,
+                    ..
+                }) = active_task
+                {
+                    let summary = fault.summary();
+                    if let Some(serial_number) = sn.as_deref() {
+                        state.presets.record_failure(
+                            serial_number,
+                            preset_id,
+                            mfg.as_deref(),
+                            pc.as_deref(),
+                            &summary,
+                        );
+                    }
+                    if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
+                        sess.pending_presets.retain(|p| match p {
+                            PlannedPresetRpc::SetParams { preset_id: pid, .. }
+                            | PlannedPresetRpc::Refresh { preset_id: pid, .. } => *pid != preset_id,
+                        });
+                    }
+                    tracing::warn!(
+                        sn = ?sn,
+                        preset_id,
+                        preset_name = %preset_name,
+                        fault = %summary,
+                        "Preset CWMP action faulted"
+                    );
                 }
                 return dispatch_next_action(state, settings, token, envelope.cwmp_id.as_deref()).await;
             }
@@ -470,23 +533,16 @@ struct ParamSpec {
 
 async fn dispatch_next_action(
     state: &AppState,
-    settings: &AcsSettings,
+    _settings: &AcsSettings,
     token: &str,
     cwmp_id_opt: Option<&str>,
 ) -> Response {
-    let (sn, oui, manufacturer, product_class, cwmp_ns, data_model, needs_lock, needs_refresh) = {
+    let (sn, oui, manufacturer, product_class, cwmp_ns, data_model, next_preset) = {
         let Some(mut sess) = state.cwmp_sessions.get_mut(token) else {
             return StatusCode::NO_CONTENT.into_response();
         };
         sess.last_activity = Instant::now();
-        let lock = sess.needs_inform_interval_lock;
-        sess.needs_inform_interval_lock = false;
-        let refresh = if !lock && sess.needs_initial_refresh {
-            sess.needs_initial_refresh = false;
-            true
-        } else {
-            false
-        };
+        let next_preset = sess.pending_presets.pop_front();
         (
             sess.serial_number.clone(),
             sess.oui.clone(),
@@ -494,8 +550,7 @@ async fn dispatch_next_action(
             sess.product_class.clone(),
             sess.cwmp_ns.clone(),
             sess.data_model,
-            lock,
-            refresh,
+            next_preset,
         )
     };
 
@@ -504,33 +559,6 @@ async fn dispatch_next_action(
         .map(ToString::to_string)
         .unwrap_or_else(|| "1".to_string());
 
-    if needs_lock {
-        if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
-            sess.active_rpc = Some(ActiveRpc::LockInformInterval);
-        }
-        let interval_str = settings.inform_interval.max(10).to_string();
-        let (enable_path, interval_path) = match data_model {
-            DataModel::Tr181 => (
-                "Device.ManagementServer.PeriodicInformEnable",
-                "Device.ManagementServer.PeriodicInformInterval",
-            ),
-            DataModel::Tr098 => (
-                "InternetGatewayDevice.ManagementServer.PeriodicInformEnable",
-                "InternetGatewayDevice.ManagementServer.PeriodicInformInterval",
-            ),
-        };
-        let xml = build_set_parameter_values(
-            &rpc_id,
-            &cwmp_ns,
-            &[
-                (enable_path, "true", "xsd:boolean"),
-                (interval_path, &interval_str, "xsd:unsignedInt"),
-            ],
-            "lock-inform",
-        );
-        return xml_ok_response(xml, state.config.debug_cwmp);
-    }
-
     let profile = state.profiles.resolve(
         oui.as_deref(),
         manufacturer.as_deref(),
@@ -538,14 +566,59 @@ async fn dispatch_next_action(
         data_model,
     );
 
-    if needs_refresh {
-        if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
-            sess.active_rpc = Some(ActiveRpc::InitialRefresh);
+    if let Some(preset_rpc) = next_preset {
+        match preset_rpc {
+            PlannedPresetRpc::SetParams {
+                preset_id,
+                preset_name,
+                params,
+                mark_preset_done,
+            } => {
+                if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
+                    sess.active_rpc = Some(ActiveRpc::PresetAction {
+                        preset_id,
+                        preset_name,
+                        mark_preset_done,
+                    });
+                }
+                let refs: Vec<(&str, &str, &str)> = params
+                    .iter()
+                    .map(|(k, v, t)| (k.as_str(), v.as_str(), t.as_str()))
+                    .collect();
+                let xml = build_set_parameter_values(
+                    &rpc_id,
+                    &cwmp_ns,
+                    &refs,
+                    &format!("preset-{preset_id}"),
+                );
+                return xml_ok_response(xml, state.config.debug_cwmp);
+            }
+            PlannedPresetRpc::Refresh {
+                preset_id,
+                preset_name,
+                custom_params,
+                mark_preset_done,
+            } => {
+                if let Some(mut sess) = state.cwmp_sessions.get_mut(token) {
+                    sess.active_rpc = Some(ActiveRpc::PresetAction {
+                        preset_id,
+                        preset_name,
+                        mark_preset_done,
+                    });
+                }
+                let names = if custom_params.is_empty() {
+                    profile_refresh_parameters(
+                        profile.as_ref(),
+                        data_model,
+                        manufacturer.as_deref(),
+                    )
+                } else {
+                    custom_params
+                };
+                let xml = build_get_parameter_values(&rpc_id, &cwmp_ns, &names);
+                return xml_ok_response(xml, state.config.debug_cwmp);
+            }
         }
-        let names =
-            profile_refresh_parameters(profile.as_ref(), data_model, manufacturer.as_deref());
-        let xml = build_get_parameter_values(&rpc_id, &cwmp_ns, &names);
-        return xml_ok_response(xml, state.config.debug_cwmp);
     }
 
     match db::pop_next_pending_task(&state.db, &sn).await {

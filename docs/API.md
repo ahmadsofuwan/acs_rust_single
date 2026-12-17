@@ -43,6 +43,8 @@ Mengembalikan ringkasan sistem:
   "pending_tasks": 0,
   "failed_tasks": 1,
   "profiles_total": 4,
+  "presets_total": 4,
+  "presets_active": 3,
   "inform_interval": 300,
   "cwmp_auth_enabled": false
 }
@@ -53,7 +55,7 @@ Mengembalikan ringkasan sistem:
 ## 5. Pengaturan Global (`/api/v1/settings`)
 
 ### `GET /api/v1/settings`
-Mengembalikan `{ cwmp_username, cwmp_auth_enabled, cwmp_password_set, inform_interval, updated_at }`.
+Mengembalikan `{ cwmp_username, cwmp_auth_enabled, cwmp_password_set, conn_req_username, conn_req_password_set, inform_interval, updated_at }`.
 
 ### `PUT / PATCH /api/v1/settings`
 ```json
@@ -61,7 +63,10 @@ Mengembalikan `{ cwmp_username, cwmp_auth_enabled, cwmp_password_set, inform_int
   "inform_interval": 300,
   "cwmp_auth_enabled": true,
   "cwmp_username": "acs",
-  "cwmp_password": "secret123"
+  "cwmp_password": "secret123",
+  "conn_req_username": "bbn",
+  "conn_req_password": "bbnet",
+  "clear_conn_req_auth": false
 }
 ```
 
@@ -90,7 +95,19 @@ Mengembalikan `{ cwmp_username, cwmp_auth_enabled, cwmp_password_set, inform_int
 
 ---
 
-## 8. AI Assistant (`/api/v1/ai`)
+## 8. Presets / Auto-Provisioning (`/api/v1/presets`)
+
+Aturan otomatis saat ONT mengirim Inform (`ON_NEW`, `0 BOOTSTRAP`, `1 BOOT`, `2 PERIODIC`, `4 VALUE CHANGE`, `6 CONNECTION REQUEST`, `7 TRANSFER COMPLETE`, `*`):
+- `GET /api/v1/presets` — Daftar preset beserta runtime stats & sample error
+- `POST /api/v1/presets` — Buat preset baru
+- `GET / PATCH / PUT / DELETE /api/v1/presets/{id}`
+- `POST /api/v1/presets/{id}/reset-runs` — Reset cooldown & fault backoff per-ONT agar preset dijalankan ulang pada Inform berikutnya
+
+Placeholder yang didukung di `actions`: `{root}` (`InternetGatewayDevice` / `Device`), `{inform_interval}`, `{cwmp_username}`, `{cwmp_password}`, `{conn_req_username}`, `{conn_req_password}`, `{serial_number}`, `{oui}`, `{product_class}`.
+
+---
+
+## 9. AI Assistant (`/api/v1/ai`)
 
 - `GET /api/v1/ai/models?tools_only=true&free_only=false`
 - `POST /api/v1/ai/suggest-profile`

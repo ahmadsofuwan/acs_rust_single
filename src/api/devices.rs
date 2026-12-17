@@ -22,6 +22,8 @@ pub struct StatsResponse {
     pub pending_tasks: i64,
     pub failed_tasks: i64,
     pub profiles_total: i64,
+    pub presets_total: i64,
+    pub presets_active: i64,
     pub inform_interval: i32,
     pub cwmp_auth_enabled: bool,
 }
@@ -56,6 +58,13 @@ pub async fn get_stats(
     let profiles_total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM device_profiles")
         .fetch_one(&state.db)
         .await?;
+    let presets_total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provisioning_presets")
+        .fetch_one(&state.db)
+        .await?;
+    let presets_active: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM provisioning_presets WHERE is_active = TRUE")
+            .fetch_one(&state.db)
+            .await?;
 
     let settings = state.settings.get();
     Ok(Json(StatsResponse {
@@ -66,6 +75,8 @@ pub async fn get_stats(
         pending_tasks,
         failed_tasks,
         profiles_total,
+        presets_total,
+        presets_active,
         inform_interval: settings.inform_interval,
         cwmp_auth_enabled: settings.auth_enabled(),
     }))
@@ -249,6 +260,7 @@ pub async fn delete_device(
     let deleted_db = db::delete_device_by_sn(&state.db, &sn).await?;
     state.buffer.remove(&sn);
     let forgot = state.buffer.forget_sn(&sn);
+    state.presets.forget_device(&sn);
 
     if !deleted_db && !forgot {
         return Err(AppError::NotFound(format!("Device {sn} not found")));
@@ -330,6 +342,10 @@ pub fn spawn_connection_request(state: &AppState, device: &Device) -> bool {
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .or_else(|| {
+            let u = settings.conn_req_username.trim();
+            if u.is_empty() { None } else { Some(u.to_string()) }
+        })
+        .or_else(|| {
             let u = state.config.conn_req_username.trim();
             if u.is_empty() { None } else { Some(u.to_string()) }
         })
@@ -341,6 +357,10 @@ pub fn spawn_connection_request(state: &AppState, device: &Device) -> bool {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
+        .or_else(|| {
+            let p = settings.conn_req_password.trim();
+            if p.is_empty() { None } else { Some(p.to_string()) }
+        })
         .or_else(|| {
             let p = state.config.conn_req_password.trim();
             if p.is_empty() { None } else { Some(p.to_string()) }
