@@ -654,6 +654,24 @@
 
   // --- SUPERADMIN: AI Chat ---
   const CHAT_STORAGE_KEY = "acs_rust_ai_chat_v1";
+  const AI_KEY_STORAGE = "acs_rust_openrouter_key_v1";
+  const AI_MODEL_STORAGE = "acs_rust_openrouter_model_v1";
+
+  function syncSavedAiKey() {
+    const val = $("chat-key-override").value.trim();
+    const remember = $("chat-key-remember").checked;
+    try {
+      if (remember && val) {
+        localStorage.setItem(AI_KEY_STORAGE, val);
+        $("btn-chat-key-clear").hidden = false;
+        $("chat-model-note").textContent = "Key tersimpan di browser ini";
+      } else {
+        localStorage.removeItem(AI_KEY_STORAGE);
+        $("btn-chat-key-clear").hidden = true;
+        $("chat-model-note").textContent = "";
+      }
+    } catch { /* ignore */ }
+  }
 
   function renderInlineMarkdown(line) {
     const codeTokens = [];
@@ -835,8 +853,14 @@
       return;
     }
     const prev = sel.value;
+    let savedModel = "";
+    try {
+      savedModel = localStorage.getItem(AI_MODEL_STORAGE) || "";
+    } catch { /* ignore */ }
     const target = filtered.some((m) => m.id === prev)
       ? prev
+      : filtered.some((m) => m.id === savedModel)
+      ? savedModel
       : filtered.some((m) => m.id === state.aiDefaultModel)
       ? state.aiDefaultModel
       : filtered[0].id;
@@ -1502,8 +1526,33 @@
     try {
       const savedChat = sessionStorage.getItem(CHAT_STORAGE_KEY);
       if (savedChat) state.chatMessages = JSON.parse(savedChat) || [];
+      const savedKey = localStorage.getItem(AI_KEY_STORAGE);
+      if (savedKey) {
+        $("chat-key-override").value = savedKey;
+        $("chat-key-remember").checked = true;
+        $("btn-chat-key-clear").hidden = false;
+        $("chat-model-note").textContent = "Key tersimpan di browser ini";
+      }
     } catch { /* ignore */ }
     renderChatMessages();
+
+    $("chat-key-override").addEventListener("input", syncSavedAiKey);
+    $("chat-key-override").addEventListener("change", syncSavedAiKey);
+    $("chat-key-remember").addEventListener("change", syncSavedAiKey);
+    $("btn-chat-key-clear").addEventListener("click", () => {
+      $("chat-key-override").value = "";
+      try {
+        localStorage.removeItem(AI_KEY_STORAGE);
+      } catch { /* ignore */ }
+      $("btn-chat-key-clear").hidden = true;
+      $("chat-model-note").textContent = "";
+      toast("API key OpenRouter dihapus dari browser", "ok");
+    });
+    $("chat-model-select").addEventListener("change", (e) => {
+      try {
+        if (e.target.value) localStorage.setItem(AI_MODEL_STORAGE, e.target.value);
+      } catch { /* ignore */ }
+    });
 
     $("btn-chat-refresh-models").addEventListener("click", () => loadChatModels(true));
     $("chat-model-search").addEventListener("input", renderChatModelsSelect);
